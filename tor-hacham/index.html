@@ -134,6 +134,9 @@ th{color:var(--muted);font-weight:500;font-size:12.5px}
 .ho textarea,.form input,.form select{width:100%;border:1px solid var(--field-line);background:var(--cream);border-radius:12px;padding:9px 12px}
 .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;align-items:end}
 .form label{font-size:12.5px;color:var(--muted);display:block;margin-bottom:3px}
+/* Form error shown next to the field and kept on screen until the next submit (WCAG 3.3.1) */
+.form .ferr{grid-column:1/-1;margin:0;color:var(--burg);font-weight:500;font-size:13.5px}
+.form [aria-invalid=true]{border:2px solid var(--burg)}
 .hrs{display:grid;grid-template-columns:90px 1fr;gap:6px 12px;align-items:center}
 .hrs .r{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .hrs input[type=time]{width:auto;padding:5px 8px}
@@ -771,6 +774,7 @@ function availView(){
       <div><label for="bs">מ-</label><select id="bs">${tm.map(m=>`<option value="${m}">${fmt(m)}</option>`).join('')}</select></div>
       <div><label for="be">עד</label><select id="be">${tm.map(m=>`<option value="${m}" ${m===600?'selected':''}>${fmt(m)}</option>`).join('')}</select></div>
       <div style="grid-column:1/-1"><label for="br">סיבה</label><input id="br" placeholder="למשל: הפסקה, רופא שיניים"></div>
+      <p id="bform-err" class="ferr" hidden></p>
       <button class="btn pri" type="submit">חסימה</button></form>
       <div style="margin-top:14px">${blocks}</div></div>
      <div class="card plain soon"><h3 style="font-size:18px;margin-bottom:6px">בשלב הבא</h3><p class="note" style="margin:0">מבנה הנתונים כבר תומך בכמה שירותים ועובדות (${SERVICES.length} שירותים, ${STAFF.length} עובדת), ובמילון שפות. תזכורות ומשוב אחרי טיפול עדיין לא נבנו.</p></div></aside></div>`;
@@ -853,8 +857,12 @@ document.addEventListener('submit',e=>{
   if(e.target.id==='cform'){e.preventDefault();const i=$('#cin');const t=i.value.trim();if(!t)return;text(S.cur,t);save();render();const n=$('#cin');if(n)n.focus()}
   if(e.target.id==='bform'){e.preventDefault();
     const date=$('#bd').value,s=+$('#bs').value,en=+$('#be').value,reason=$('#br').value.trim();
-    if(en<=s){toast('שעת הסיום חייבת להיות אחרי ההתחלה');return}
-    if(busy(date).some(x=>s<x.e&&en>x.s)){toast('בזמן הזה יש תור או הצעה פעילה. בטלי אותם קודם');return}
+    // Show the error by the field, mark it invalid and move focus to it, instead of a toast that disappears
+    const err=$('#bform-err');err.hidden=true;err.textContent='';
+    for(const f of e.target.querySelectorAll('[aria-invalid]')){f.removeAttribute('aria-invalid');f.removeAttribute('aria-describedby')}
+    const bErr=(id,msg)=>{err.textContent=msg;err.hidden=false;const f=$('#'+id);f.setAttribute('aria-invalid','true');f.setAttribute('aria-describedby','bform-err');f.focus()};
+    if(en<=s){bErr('be','שעת הסיום חייבת להיות אחרי שעת ההתחלה.');return}
+    if(busy(date).some(x=>s<x.e&&en>x.s)){bErr('bs','בזמן הזה יש תור או הצעה פעילה. בטלי אותם קודם או בחרי זמן אחר.');return}
     S.blocks.push({id:uid('x'),date,start:s,end:en,reason:reason||'חסימה'});logEv('נחסם זמן: '+dayLabel(date)+' '+fmt(s)+'–'+fmt(en));save();render();toast('הזמן נחסם')}
 });
 document.addEventListener('change',e=>{
