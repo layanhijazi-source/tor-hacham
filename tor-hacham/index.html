@@ -19,7 +19,9 @@ body{background:var(--cream);color:var(--ink);font-family:var(--font-b);font-siz
 button,input,select,textarea{font:inherit;color:inherit}
 h1,h2,h3{font-family:var(--font-d);color:var(--burg);margin:0;text-wrap:balance;line-height:1.2}
 .wrap{max-width:1180px;margin:0 auto}
-:focus-visible{outline:3px solid var(--rose);outline-offset:2px}
+/* Focus ring: burgundy on light backgrounds, cream inside the dark demo panel (contrast at least 3:1, WCAG 1.4.11) */
+:focus-visible{outline:3px solid var(--burg);outline-offset:2px}
+.dock .panel :focus-visible{outline-color:var(--cream)}
 
 /* top bar */
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px;padding:18px 0 10px}
