@@ -40,44 +40,44 @@
 ## הפעלה
 האפליקציה כולה היא קובץ אחד, בלי התקנה ובלי build.
 
-אפשרות 1 (בלי שרת): לפתוח את `tor-hacham/index.html` בדפדפן (לחיצה כפולה).
+אפשרות 1 (בלי שרת): לפתוח את `frontend/index.html` בדפדפן (לחיצה כפולה).
 
 אפשרות 2 (בלי שרת, דרך כתובת מקומית): להריץ מתוך תיקיית הפרויקט:
 
 ```bash
-cd tor-hacham
+cd frontend
 python3 -m http.server 8000
 ```
 
 ואז לפתוח בדפדפן את http://localhost:8000
 
-אפשרות 3 (עם שרת ו-Neon): צריך Node.js 20.12 ומעלה וגישה לענף `dev` של הפרויקט ב-Neon.
-1. `npm install` בתוך `server/`.
-2. להעתיק את `server/.env.example` ל-`server/.env` ולמלא את שתי הכתובות של ענף `dev`. את `.env` לא מעלים ל-GitHub.
-3. `npm start` בתוך `server/`, ואז לפתוח http://localhost:8770
-4. חשבון מנהלת: `npm run create-user` בתוך `server/`, ואחר כך **Make admin** ב-Neon Console, בענף `dev`.
+אפשרות 3 (frontend + backend + Neon): צריך Node.js 26 וגישה לענף `dev` של הפרויקט ב-Neon. שני שירותים, כל אחד בחלון משלו:
+1. **backend:** `npm install` בתוך `backend/`, להעתיק את `backend/.env.example` ל-`backend/.env` ולמלא את שתי הכתובות של ענף `dev`, ואז `npm start` (פורט 8771).
+2. **frontend:** להעתיק את `frontend/.env.example` ל-`frontend/.env`, ואז `npm start` בתוך `frontend/` ולפתוח http://localhost:8770. הוא מגיש את הדף ומעביר את `/api/*` ל-backend.
+3. חשבון מנהלת: `npm run create-user` בתוך `backend/`, ואחר כך **Make admin** ב-Neon Console, בענף `dev`.
+
+את קובצי `.env` לא מעלים ל-GitHub.
 
 השרת מיועד להדגמה בלבד: לקוחות לא מתחברות, ולכן אין להכניס אליו נתונים אמיתיים.
 
 ### אירוח ב-Railway
-`railway.json` כבר מגדיר בנייה, הפעלה ובדיקת תקינות מהתיקייה הראשית. עוד לא נבדק ב-Railway עצמו. לפני העלאה:
-1. ליצור לשירות כתובת ציבורית (Generate Domain).
-2. להגדיר ב-Variables: `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` (ענף ההדגמה) ו-`APP_SECRET` (טקסט אקראי של 32 תווים לפחות). לא לכתוב אותם בקבצים.
-3. להוסיף את הכתובת הציבורית ל-Trusted domains ב-Neon Auth.
-4. להריץ את `db/schema.sql` בענף ההדגמה אם הוא ריק, ולא ב-`production`.
+בכל סביבה (`production`, `dev`) יש שני שירותים: `frontend` (Root Directory: `frontend`) ו-`backend` (Root Directory: `backend`). לכל תיקייה `railway.json` משלה. רק ל-frontend יש כתובת ציבורית; ה-backend זמין רק ברשת הפרטית של Railway.
+- **frontend** – Variables: `BACKEND_URL` = `http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:${{backend.PORT}}`.
+- **backend** – Variables: `PORT`, `PUBLIC_URL` (הכתובת הציבורית של frontend), `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` (ענף ה-Neon של הסביבה) ו-`APP_SECRET` (32 תווים לפחות). לא לכתוב אותם בקבצים.
+- את הכתובת הציבורית של frontend מוסיפים ל-Trusted domains ב-Neon Auth.
 
 ### בדיקות
-בתוך `server/`, אחרי `npm install`: `npm test` בודק את השרת, ו-`npm run test:e2e` בודק את האפליקציה בדפדפן (Edge או Chrome). הבדיקות משתמשות בנתוני הדגמה במסד זמני בזיכרון ולא מתחברות ל-Neon.
+בתוך `backend/`, אחרי `npm install`: `npm test` בודק את שני השירותים יחד (frontend מעביר ל-backend), ו-`npm run test:e2e` בודק את האפליקציה בדפדפן (Edge או Chrome). הבדיקות משתמשות בנתוני הדגמה במסד זמני בזיכרון ולא מתחברות ל-Neon.
 
 באפשרויות 1 ו-2 הנתונים נשמרים ב-`localStorage` של הדפדפן. כדי להתחיל מחדש: "מצב הצגה" ← "איפוס נתונים".
 
 ## מבנה התיקייה
 | נתיב | תוכן |
 |---|---|
-| `tor-hacham/index.html` | האפליקציה (HTML + CSS + JS בקובץ אחד) |
-| `server/` | השרת: הזמנות, כניסת מנהלת ופעולות ניהול, ובדיקות ב-`server/test/` |
+| `frontend/` | `index.html` (האפליקציה, HTML + CSS + JS בקובץ אחד) ושרת קטן שמגיש אותה ומעביר את `/api` ל-backend |
+| `backend/` | ה-API: הזמנות, כניסת מנהלת ופעולות ניהול, ובדיקות ב-`backend/test/` |
 | `db/schema.sql` | מבנה מסד הנתונים |
-| `railway.json`, `package.json` | הגדרות אירוח |
+| `frontend/railway.json`, `backend/railway.json` | הגדרות אירוח לכל שירות |
 | `docs/` | מסמך האפיון (PRD) |
 | `stitch-prd/` | 7 מסכים שעוצבו ב-Stitch לפי האפיון |
 | `un&ui/` | עיצובי השראה ראשונים מ-Stitch |

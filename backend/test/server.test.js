@@ -5,6 +5,7 @@ import { readConfig, assertBranch, ConfigError } from '../config.js';
 import { createLimiter, createKeys } from '../guard.js';
 import { MAX_UPCOMING } from '../booking.js';
 import { createDb, startApp, nextSunday, ACCOUNTS, HOSTED } from './helpers.js';
+import { readFrontendConfig } from '../../frontend/web.js';
 
 const DAY = nextSunday();
 const quiet = console.log;
@@ -25,11 +26,15 @@ describe('settings', () => {
   });
   test('hosted: open to the network, only for its own address', () => {
     const c = readConfig(hosted);
-    assert.equal(c.listenOn, '0.0.0.0'); assert.equal(c.port, 3000); assert.deepEqual(c.origins, [HOSTED]);
+    assert.equal(c.listenOn, '::'); assert.equal(c.port, 3000); assert.deepEqual(c.origins, [HOSTED]);
   });
-  test('the address that Railway sets is enough', () => {
+  test('the backend never takes its own Railway address as the site address', () => {
     const { PUBLIC_URL, ...rest } = hosted;
-    assert.equal(readConfig({ ...rest, RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app' }).origin, 'https://x.up.railway.app');
+    assert.throws(() => readConfig({ ...rest, RAILWAY_PUBLIC_DOMAIN: 'backend.up.railway.app', RAILWAY_ENVIRONMENT_ID: 'e' }), ConfigError);
+  });
+  test('local: the backend has its own port and accepts the frontend address', () => {
+    const c = readConfig(local);
+    assert.equal(c.port, 8771); assert.deepEqual(c.origins, ['http://localhost:8770', 'http://127.0.0.1:8770']);
   });
   for (const [name, change] of Object.entries({
     'hosted without a branch': { NEON_BRANCH_ID: '' },
@@ -273,6 +278,45 @@ describe('server', () => {
       for (let i = 0; i < 6; i++) codes.push((await l.call('/api/auth/sign-in', { body: { email: 'a@example.test', password: 'x' }, headers: ip(i) })).status);
       assert.equal(codes[5], 429);
       await l.close(); await stop();
+    });
+  });
+
+  describe('frontend service', () => {
+    test('passes /api to the backend, but never a path that leaves /api', async () => {
+      assert.equal((await app.call('/api/hours')).status, 200);
+      for (const p of ['/api/../server/.env', '/api/%2e%2e/package.json', '/x/../api', '/api']) {
+        assert.ok([400, 404].includes((await app.call(p)).status), p);
+      }
+    });
+    test('sends the visitor its cookie from the backend, and the page the flag for the backend', async () => {
+      const r = await signIn();
+      assert.equal(r.status, 200); assert.ok(r.cookie.startsWith('tor_owner='));
+      assert.ok((await app.call('/')).text.includes('window.TOR_API=true</script>'));
+    });
+    test('without a backend the page is a browser-only demo', async () => {
+      const f = await startApp({ db, backend: false });
+      try {
+        const p = await f.call('/');
+        assert.equal(p.status, 200); assert.ok(!p.text.includes('window.TOR_API=true</script>'));
+        assert.equal((await f.call('/api/hours')).status, 404);
+      } finally { await f.close(); }
+    });
+    test('a backend that does not answer is reported without details', async () => {
+      const error = console.error; console.error = () => {};
+      const f = await startApp({ db });
+      try {
+        await f.closeBackend();
+        const r = await f.call('/api/hours');
+        assert.equal(r.status, 503); assert.deepEqual(r.json, { error: 'unavailable' });
+      } finally { console.error = error; await f.close(); }
+    });
+    test('settings: local by default, https only when public, and a backend address without a path', () => {
+      assert.deepEqual(readFrontendConfig({}).origins, ['http://localhost:8770', 'http://127.0.0.1:8770']);
+      const c = readFrontendConfig({ RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app', BACKEND_URL: 'http://backend.railway.internal:8080' });
+      assert.equal(c.origin, 'https://x.up.railway.app'); assert.equal(c.listenOn, '::'); assert.equal(c.hosted, true);
+      for (const env of [{ RAILWAY_ENVIRONMENT_ID: 'e' }, { PUBLIC_URL: 'http://x.example' }, { BACKEND_URL: 'http://b/api' }, { BACKEND_URL: 'ftp://b' }]) {
+        assert.throws(() => readFrontendConfig(env), JSON.stringify(env));
+      }
     });
   });
 

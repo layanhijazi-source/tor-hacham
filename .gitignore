@@ -4,3 +4,6 @@
 # server secrets and dependencies
 .env
 node_modules/
+
+# fictional test passwords, local only
+.test-accounts.local

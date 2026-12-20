@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
 import { createApp } from '../app.js';
+import { createFrontend } from '../../frontend/web.js';
 
 const OWNER = randomUUID(), CLIENT = randomUUID();
 export const ACCOUNTS = {
@@ -49,17 +50,22 @@ export function fakeNeonAuth() {
 
 export const HOSTED = 'https://demo.example.test';
 
-/* starts the app on a free port of this computer. `hosted` behaves as on Railway, for the address HOSTED */
-export async function startApp({ db, hosted = false, limits, port = 0 }) {
+/* starts both services on free ports of this computer, as on Railway: the visitor reaches only the frontend,
+   which serves the page and passes /api/* to the backend. `hosted` behaves as on Railway, for the address HOSTED.
+   `backend: false` starts the frontend alone, as a browser-only demo */
+export async function startApp({ db, hosted = false, limits, port = 0, backend = true }) {
   const neon = fakeNeonAuth();
-  const server = http.createServer();
-  await new Promise(r => server.listen(port, '127.0.0.1', r));
-  const at = server.address().port;
+  const listen = async (s, p = 0) => { await new Promise(r => s.listen(p, '127.0.0.1', r)); return s.address().port; };
+  const server = http.createServer(), back = http.createServer();
+  const at = await listen(server, port);
   const origin = hosted ? HOSTED : `http://localhost:${at}`;
-  server.on('request', createApp({
-    db, hosted, origin, origins: hosted ? [origin] : [origin, `http://127.0.0.1:${at}`],
+  const origins = hosted ? [origin] : [origin, `http://127.0.0.1:${at}`];
+  const backAt = backend ? await listen(back) : null;
+  back.on('request', createApp({
+    db, hosted, origin, origins,
     authUrl: 'https://auth.example.test/neondb/auth', secret: randomBytes(32).toString('hex'), limits, fetch: neon.fetch,
   }));
+  server.on('request', createFrontend({ backendUrl: backend ? `http://127.0.0.1:${backAt}` : null, hosted, origin, origins }));
 
   /* plain http.request, because fetch does not allow choosing the Host header */
   const call = (path, { body, headers = {}, method, raw } = {}) => new Promise((resolve, reject) => {
@@ -75,7 +81,8 @@ export async function startApp({ db, hosted = false, limits, port = 0 }) {
     q.on('error', reject);
     q.end(data);
   });
-  return { call, origin, port: at, neon, close: () => new Promise(r => { server.close(r); server.closeAllConnections(); }) };
+  const stop = s => new Promise(r => { if (!s.listening) return r(); s.close(r); s.closeAllConnections(); });
+  return { call, origin, port: at, neon, closeBackend: () => stop(back), close: () => Promise.all([stop(server), stop(back)]) };
 }
 
 /* the next Sunday that is at least two days away, so opening hours are 09:00-19:00 whenever the tests run */

@@ -1,14 +1,10 @@
-/* The request handler: serves the app, saves bookings and protects the management actions.
+/* The backend's request handler: saves bookings and protects the management actions. The page itself is served by
+   the frontend service, which passes /api/* on to here with the visitor's Host and Origin.
    It receives the database and the sign-in service from outside, so the tests run it without Neon. */
-import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { listSlots, createBooking, cancelOwnBooking, BadRequest } from './booking.js';
 import { getHours, getCalendar, cancelAppointment, addBlock, removeBlock, setHours } from './admin.js';
 import { createAuth } from './auth.js';
 import { createKeys, createLimiter } from './guard.js';
-
-const PAGE = fileURLToPath(new URL('../tor-hacham/index.html', import.meta.url));
 
 /* requests per minute from one address */
 const LIMITS = { api: 120, write: 10, signIn: 5 };
@@ -32,27 +28,9 @@ export function createApp({ db, authUrl, origin, origins, hosted, secret, limits
   }
   const tooMany = res => json(res, 429, { error: 'too_many' });
 
-  /* behind Railway every connection comes from its proxy, which puts the visitor's address in X-Real-IP.
-     Locally that header could be written by anyone, so it is ignored */
+  /* on Railway the frontend service sets X-Real-IP to the visitor's address (from Railway's own proxy), and only the
+     frontend can reach this service. Locally that header could be written by anyone, so it is ignored */
   const client = req => (hosted && req.headers['x-real-ip']) || req.socket.remoteAddress || 'unknown';
-
-  /* the flag tells index.html to book through this server; without it the page stays a browser-only demo.
-     Only the scripts marked here may run in the page */
-  async function page(res) {
-    const html = await readFile(PAGE, 'utf8');
-    const mark = '<meta charset="utf-8">';
-    if (!html.includes(mark)) throw new Error('index.html: charset line not found');
-    const nonce = randomBytes(16).toString('base64');
-    res.writeHead(200, {
-      ...SAFE, 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': [
-        "default-src 'none'", `script-src 'nonce-${nonce}'`, "connect-src 'self'", "img-src 'self' data:",
-        "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com',
-        "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
-      ].join('; '),
-    });
-    res.end(html.replace(mark, mark + '<script>window.TOR_API=true</script>').replaceAll('<script>', `<script nonce="${nonce}">`));
-  }
 
   async function readJson(req) {
     if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new BadRequest('JSON only');
@@ -104,7 +82,6 @@ export function createApp({ db, authUrl, origin, origins, hosted, secret, limits
       return admin(route, req, res, url);
     }
     switch (route) {
-      case 'GET /': case 'GET /index.html': return page(res);
       case 'GET /api/hours': return json(res, 200, { hours: await getHours(db) });
       case 'GET /api/slots': {
         const q = url.searchParams;

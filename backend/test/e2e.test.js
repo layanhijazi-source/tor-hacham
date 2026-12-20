@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { createDb, startApp, ACCOUNTS } from './helpers.js';
 
-const FILE = process.env.PAGE_FILE || new URL('../../tor-hacham/index.html', import.meta.url);
+const FILE = process.env.PAGE_FILE || new URL('../../frontend/index.html', import.meta.url);
 const KEY = 'tor-hacham-proto-v1';
 let browser, context, page, problems;
 

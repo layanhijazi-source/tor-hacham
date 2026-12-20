@@ -15,11 +15,12 @@ function address(env, name) {
   catch { throw new ConfigError(`חסרה כתובת תקינה ב-${name}. ראו server/.env.example.`); }
 }
 
-/* the public https address, when the server is hosted. Railway sets RAILWAY_PUBLIC_DOMAIN by itself */
+/* the public https address of the site, that is, of the frontend service. On Railway it is set in PUBLIC_URL,
+   because the backend itself has no public address */
 function publicOrigin(env) {
-  const raw = env.PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN && 'https://' + env.RAILWAY_PUBLIC_DOMAIN);
+  const raw = env.PUBLIC_URL;
   if (!raw) {
-    if (env.RAILWAY_ENVIRONMENT_ID) throw new ConfigError('לשירות ב-Railway אין עדיין כתובת ציבורית. יש ליצור אותה (Generate Domain) ולהפעיל שוב.');
+    if (env.RAILWAY_ENVIRONMENT_ID) throw new ConfigError('ב-Railway חובה להגדיר PUBLIC_URL: הכתובת הציבורית של שירות frontend.');
     return null;
   }
   let u;
@@ -37,7 +38,9 @@ export function readConfig(env) {
   if (authUrl.protocol !== 'https:' || !authUrl.hostname.endsWith('.neon.tech')) throw new ConfigError('NEON_AUTH_URL אינה כתובת של Neon Auth.');
   if (endpoint(dbUrl) !== endpoint(authUrl)) throw new ConfigError('DATABASE_URL ו-NEON_AUTH_URL שייכות לענפים שונים. שתיהן צריכות להיות של אותו ענף.');
 
-  const port = Number(env.PORT) || 8770;
+  const port = Number(env.PORT) || 8771;
+  /* locally the visitor opens the frontend (port 8770), which passes /api on to here */
+  const front = `http://localhost:${Number(env.FRONTEND_PORT) || 8770}`;
   const origin = publicOrigin(env);
   const hosted = origin !== null;
 
@@ -52,9 +55,10 @@ export function readConfig(env) {
     port, hosted, branch,
     dbUrl: dbUrl.href,
     authUrl: authUrl.href.replace(/\/+$/, ''),
-    origin: origin || `http://localhost:${port}`,
-    origins: hosted ? [origin] : [`http://localhost:${port}`, `http://127.0.0.1:${port}`],
-    listenOn: hosted ? '0.0.0.0' : '127.0.0.1',
+    origin: origin || front,
+    origins: hosted ? [origin] : [front, front.replace('localhost', '127.0.0.1')],
+    /* '::' also accepts Railway's private network, which uses IPv6 */
+    listenOn: hosted ? '::' : '127.0.0.1',
     /* locally a new secret on every start is enough; it only means that older cancellation keys stop working */
     secret: env.APP_SECRET || randomBytes(32).toString('hex'),
   };
