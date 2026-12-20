@@ -16,7 +16,7 @@ describe('settings', () => {
     DATABASE_URL: 'postgresql://demo@ep-demo-1-pooler.eu.aws.neon.tech/neondb',
     NEON_AUTH_URL: 'https://ep-demo-1.neonauth.eu.aws.neon.tech/neondb/auth',
   };
-  const hosted = { ...local, PUBLIC_URL: HOSTED, NEON_BRANCH_ID: 'br-demo-12345', APP_SECRET: 'x'.repeat(32), PORT: '3000' };
+  const hosted = { ...local, PUBLIC_URL: HOSTED, NEON_BRANCH_ID: 'br-demo-12345', APP_SECRET: 'x'.repeat(32), PROXY_SECRET: 'y'.repeat(32), PORT: '3000' };
 
   test('local: this computer only, and the team dev branch', () => {
     const c = readConfig(local);
@@ -25,16 +25,14 @@ describe('settings', () => {
   });
   test('hosted: open to the network, only for its own address', () => {
     const c = readConfig(hosted);
-    assert.equal(c.listenOn, '0.0.0.0'); assert.equal(c.port, 3000); assert.deepEqual(c.origins, [HOSTED]);
-  });
-  test('the address that Railway sets is enough', () => {
-    const { PUBLIC_URL, ...rest } = hosted;
-    assert.equal(readConfig({ ...rest, RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app' }).origin, 'https://x.up.railway.app');
+    assert.equal(c.listenOn, '::'); assert.equal(c.port, 3000); assert.deepEqual(c.origins, [HOSTED]);
   });
   for (const [name, change] of Object.entries({
     'hosted without a branch': { NEON_BRANCH_ID: '' },
     'hosted without a secret': { APP_SECRET: '' },
     'short secret': { APP_SECRET: 'short' },
+    'hosted without the secret shared with the frontend': { PROXY_SECRET: '' },
+    'short shared secret': { PROXY_SECRET: 'short' },
     'public address without https': { PUBLIC_URL: 'http://demo.example.test' },
     'public address with a path': { PUBLIC_URL: HOSTED + '/x' },
     'Railway without a public address': { PUBLIC_URL: '', RAILWAY_ENVIRONMENT_ID: 'e' },
@@ -212,27 +210,25 @@ describe('server', () => {
     const stop = () => pub.close();
 
     test('answers only for its own address; the health check says nothing else', async () => {
-      assert.equal((await pub.call('/')).status, 200);
-      for (const Host of ['localhost', 'evil.example', 'demo.example.test.evil.example']) assert.equal((await pub.call('/', { headers: { Host } })).status, 403);
+      assert.equal((await pub.call('/api/hours')).status, 200);
+      for (const Host of ['localhost', 'evil.example', 'demo.example.test.evil.example']) assert.equal((await pub.call('/api/hours', { headers: { Host } })).status, 403);
       assert.equal((await pub.call('/api/hours', { headers: { Origin: 'https://evil.example' } })).status, 403);
       const h = await pub.call('/healthz', { headers: { Host: 'healthcheck.railway.app' } });
       assert.equal(h.status, 200); assert.deepEqual(h.json, { ok: true });
       assert.equal((await pub.call('/api/hours', { headers: { Host: 'healthcheck.railway.app' } })).status, 403);
       await stop();
     });
-    test('serves only the page, never the project files', async () => {
-      for (const p of ['/server/.env', '/../server/config.js', '/%2e%2e/server/.env', '/package.json', '/CLAUDE.md', '/.git/config', '//']) {
-        assert.ok([400, 404].includes((await pub.call(p)).status), p);
-      }
+    test('when hosted, only the frontend is answered, also with a correct owner cookie', async () => {
+      const { cookie } = await signIn('owner', pub);
+      const ask = secret => pub.call('/api/admin/calendar?from=' + DAY + '&days=1', { headers: { Cookie: cookie, 'X-Proxy-Secret': secret } });
+      assert.equal((await ask(pub.proxySecret)).status, 200);
+      for (const bad of ['', 'x', pub.proxySecret + 'x', 'x'.repeat(64)]) assert.equal((await ask(bad)).status, 403);
       await stop();
     });
-    test('security headers, and a different script permission on every load', async () => {
-      const a = await pub.call('/'), b = await pub.call('/');
-      const nonce = r => /script-src 'nonce-([^']+)'/.exec(r.headers['content-security-policy'])[1];
-      assert.notEqual(nonce(a), nonce(b));
-      assert.equal(a.text.split(`<script nonce="${nonce(a)}">`).length - 1, 2); assert.ok(!a.text.includes('<script>'));
-      assert.equal(a.headers['x-frame-options'], 'DENY'); assert.equal(a.headers['x-content-type-options'], 'nosniff');
-      assert.ok(a.headers['strict-transport-security']);
+    test('serves no page and no project files', async () => {
+      for (const p of ['/', '/index.html', '/.env', '/../backend/config.js', '/%2e%2e/backend/.env', '/package.json', '//']) {
+        assert.ok([400, 404].includes((await pub.call(p)).status), p);
+      }
       await stop();
     });
     test('the owner cookie is Secure, HttpOnly and SameSite, and Neon Auth receives the public address', async () => {

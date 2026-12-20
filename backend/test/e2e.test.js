@@ -1,4 +1,4 @@
-/* npm run test:e2e: the app in a real browser, with the server (demo database in memory) and without it.
+/* npm run test:e2e: the app in a real browser, through frontend and backend (demo database in memory) and without them.
    Uses the Edge or Chrome already installed here; E2E_CHANNEL chooses another one (msedge, chrome).
    PAGE_FILE runs the part without a server on a different index.html, to compare versions. */
 import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
@@ -7,8 +7,19 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { createDb, startApp, ACCOUNTS } from './helpers.js';
+import { createFrontend } from '../../frontend/app.js';
 
-const FILE = process.env.PAGE_FILE || new URL('../../tor-hacham/index.html', import.meta.url);
+/* both parts, as they run on this computer. With `code`, the access code is required */
+async function startBoth({ db, code = null }) {
+  const front = http.createServer();
+  await new Promise(r => front.listen(0, '127.0.0.1', r));
+  const site = 'http://localhost:' + front.address().port;
+  const app = await startApp({ db, site });
+  front.on('request', createFrontend({ backend: 'http://127.0.0.1:' + app.port, proxySecret: 's'.repeat(32), code, origin: site, origins: [site], hosted: false }));
+  return { ...app, close: async () => { front.closeAllConnections(); await new Promise(r => front.close(r)); await app.close(); } };
+}
+
+const FILE = process.env.PAGE_FILE || new URL('../../frontend/index.html', import.meta.url);
 const KEY = 'tor-hacham-proto-v1';
 let browser, context, page, problems;
 
@@ -42,7 +53,7 @@ describe('with the server', () => {
   before(async () => { db = await createDb(); });
   beforeEach(async () => {
     await db.exec('TRUNCATE public.appointments, public.customers, public.availability_blocks, public.activity_log CASCADE');
-    app = await startApp({ db });
+    app = await startBoth({ db });
     await open(app.origin);
   });
   afterEach(async () => { await app.close(); });
@@ -167,6 +178,20 @@ describe('with the server', () => {
     for (const r of old) await r.fulfill({ json: { owner: null } });
     await page.waitForTimeout(300);
     assert.equal(await page.getByText('מחוברת:').count(), 1, 'still signed in');
+  });
+
+  test('the access code opens the demo, stays after a reload, and a wrong one does not', async () => {
+    const both = await startBoth({ db, code: 'demo-code-123' });
+    await page.goto(both.origin);
+    assert.equal(await page.locator('#app').count(), 0, 'nothing of the app is sent before the code');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'code');
+    await page.fill('#code', 'wrong-code-1'); await page.keyboard.press('Enter');
+    await page.getByRole('alert').waitFor(); assert.ok((await page.getByRole('alert').innerText()).includes('הקוד אינו נכון'));
+    await page.getByLabel('קוד גישה').fill('demo-code-123'); await page.getByRole('button', { name: 'כניסה' }).click();
+    await page.locator('.banner').waitFor(); await page.reload(); await page.locator('.banner').waitFor();
+    assert.ok(!(await page.evaluate(() => document.cookie)).includes('tor_access'));
+    await bookInChat('brows'); assert.equal((await rows()).length, 1);
+    await both.close();
   });
 
   test('the page still says that this is a demo', async () => {

@@ -1,11 +1,11 @@
 {
-  "name": "tor-hacham-server",
+  "name": "tor-hacham-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Demo server for Tor Hacham: serves the app and saves bookings in Neon",
+  "description": "API of Tor Hacham: saves bookings in Neon and protects the management actions",
   "type": "module",
   "engines": {
-    "node": ">=20.12"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node server.js",

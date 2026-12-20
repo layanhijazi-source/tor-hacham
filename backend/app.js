@@ -1,19 +1,14 @@
-/* The request handler: serves the app, saves bookings and protects the management actions.
+/* The request handler of the API: saves bookings and protects the management actions. The page itself is in frontend/.
    It receives the database and the sign-in service from outside, so the tests run it without Neon. */
-import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { listSlots, createBooking, cancelOwnBooking, BadRequest } from './booking.js';
 import { getHours, getCalendar, cancelAppointment, addBlock, removeBlock, setHours } from './admin.js';
 import { createAuth } from './auth.js';
-import { createKeys, createLimiter } from './guard.js';
-
-const PAGE = fileURLToPath(new URL('../tor-hacham/index.html', import.meta.url));
+import { createKeys, createLimiter, sameText } from './guard.js';
 
 /* requests per minute from one address */
 const LIMITS = { api: 120, write: 10, signIn: 5 };
 
-export function createApp({ db, authUrl, origin, origins, hosted, secret, limits = {}, fetch }) {
+export function createApp({ db, authUrl, origin, origins, hosted, secret, proxySecret, limits = {}, fetch }) {
   const max = { ...LIMITS, ...limits };
   const anyCall = createLimiter(max.api), writes = createLimiter(max.write);
   const auth = createAuth({ authUrl, origin, db, secure: hosted, attempts: createLimiter(max.signIn), ...(fetch && { fetch }) });
@@ -32,27 +27,9 @@ export function createApp({ db, authUrl, origin, origins, hosted, secret, limits
   }
   const tooMany = res => json(res, 429, { error: 'too_many' });
 
-  /* behind Railway every connection comes from its proxy, which puts the visitor's address in X-Real-IP.
+  /* the frontend passes on the visitor's address in X-Real-IP, and handle() has already checked that it was the frontend.
      Locally that header could be written by anyone, so it is ignored */
   const client = req => (hosted && req.headers['x-real-ip']) || req.socket.remoteAddress || 'unknown';
-
-  /* the flag tells index.html to book through this server; without it the page stays a browser-only demo.
-     Only the scripts marked here may run in the page */
-  async function page(res) {
-    const html = await readFile(PAGE, 'utf8');
-    const mark = '<meta charset="utf-8">';
-    if (!html.includes(mark)) throw new Error('index.html: charset line not found');
-    const nonce = randomBytes(16).toString('base64');
-    res.writeHead(200, {
-      ...SAFE, 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': [
-        "default-src 'none'", `script-src 'nonce-${nonce}'`, "connect-src 'self'", "img-src 'self' data:",
-        "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com',
-        "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
-      ].join('; '),
-    });
-    res.end(html.replace(mark, mark + '<script>window.TOR_API=true</script>').replaceAll('<script>', `<script nonce="${nonce}">`));
-  }
 
   async function readJson(req) {
     if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new BadRequest('JSON only');
@@ -87,6 +64,9 @@ export function createApp({ db, authUrl, origin, origins, hosted, secret, limits
     /* Railway checks this address under its own host name. It says only that the server is up */
     if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true });
 
+    /* when hosted, only the frontend may call: it is the one that checks the access code */
+    if (hosted && !sameText(req.headers['x-proxy-secret'], proxySecret)) return json(res, 403, { error: 'forbidden' });
+
     /* blocks other websites open in the same browser from using this server */
     if (!HOSTS.has(req.headers.host)) return json(res, 403, { error: 'forbidden' });
     if (req.headers.origin && !ORIGINS.has(req.headers.origin)) return json(res, 403, { error: 'forbidden' });
@@ -104,7 +84,6 @@ export function createApp({ db, authUrl, origin, origins, hosted, secret, limits
       return admin(route, req, res, url);
     }
     switch (route) {
-      case 'GET /': case 'GET /index.html': return page(res);
       case 'GET /api/hours': return json(res, 200, { hours: await getHours(db) });
       case 'GET /api/slots': {
         const q = url.searchParams;

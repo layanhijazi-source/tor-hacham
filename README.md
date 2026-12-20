@@ -38,46 +38,61 @@
 האתר לא נבדק בידי מורשה נגישות. הפרטים המלאים, כולל המגבלות הידועות, נמצאים בהצהרת הנגישות שבתוך האפליקציה.
 
 ## הפעלה
-האפליקציה כולה היא קובץ אחד, בלי התקנה ובלי build.
+דף האפליקציה הוא קובץ אחד, בלי build. הוא פועל גם בלי שרת, עם נתוני הדגמה בדפדפן.
 
-אפשרות 1 (בלי שרת): לפתוח את `tor-hacham/index.html` בדפדפן (לחיצה כפולה).
+אפשרות 1 (בלי שרת): לפתוח את `frontend/index.html` בדפדפן (לחיצה כפולה).
 
 אפשרות 2 (בלי שרת, דרך כתובת מקומית): להריץ מתוך תיקיית הפרויקט:
 
 ```bash
-cd tor-hacham
-python3 -m http.server 8000
+cd frontend
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
 ואז לפתוח בדפדפן את http://localhost:8000
 
-אפשרות 3 (עם שרת ו-Neon): צריך Node.js 20.12 ומעלה וגישה לענף `dev` של הפרויקט ב-Neon.
-1. `npm install` בתוך `server/`.
-2. להעתיק את `server/.env.example` ל-`server/.env` ולמלא את שתי הכתובות של ענף `dev`. את `.env` לא מעלים ל-GitHub.
-3. `npm start` בתוך `server/`, ואז לפתוח http://localhost:8770
-4. חשבון מנהלת: `npm run create-user` בתוך `server/`, ואחר כך **Make admin** ב-Neon Console, בענף `dev`.
+אפשרות 3 (עם שרת ו-Neon): צריך Node.js (נבדק בגרסה 26) וגישה לענף `dev` של הפרויקט ב-Neon.
+1. `npm install` בתוך `backend/`.
+2. להעתיק את `backend/.env.example` ל-`backend/.env` ולמלא את שתי הכתובות של ענף `dev`. את `.env` לא מעלים ל-GitHub.
+3. `npm start` בתוך `backend/`, ובחלון שני `npm start` בתוך `frontend/`. ואז לפתוח http://localhost:8770
+4. חשבון מנהלת: `npm run create-user` בתוך `backend/`, ואחר כך **Make admin** ב-Neon Console, בענף `dev`.
 
 השרת מיועד להדגמה בלבד: לקוחות לא מתחברות, ולכן אין להכניס אליו נתונים אמיתיים.
 
 ### אירוח ב-Railway
-`railway.json` כבר מגדיר בנייה, הפעלה ובדיקת תקינות מהתיקייה הראשית. עוד לא נבדק ב-Railway עצמו. לפני העלאה:
-1. ליצור לשירות כתובת ציבורית (Generate Domain).
-2. להגדיר ב-Variables: `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` (ענף ההדגמה) ו-`APP_SECRET` (טקסט אקראי של 32 תווים לפחות). לא לכתוב אותם בקבצים.
-3. להוסיף את הכתובת הציבורית ל-Trusted domains ב-Neon Auth.
-4. להריץ את `db/schema.sql` בענף ההדגמה אם הוא ריק, ולא ב-`production`.
+שני שירותים בכל סביבה. עוד לא נבדק ב-Railway עצמו.
+
+| הגדרה | `frontend` | `backend` |
+|---|---|---|
+| Root Directory | `/frontend` | `/backend` |
+| קובץ הגדרות (Config file) | `/frontend/railway.json` | `/backend/railway.json` |
+| כתובת ציבורית | כן (Generate Domain) | **לא** |
+
+ה-Variables של כל שירות (לא לכתוב ערכים אמיתיים בקבצים):
+
+| משתנה | `frontend` | `backend` |
+|---|---|---|
+| `PROXY_SECRET` | טקסט אקראי של 32 תווים לפחות | אותו ערך |
+| `ACCESS_CODE` | קוד הגישה, 10 תווים לפחות | |
+| `BACKEND_URL` | `http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:${{backend.PORT}}` | |
+| `PORT` | | `8080` |
+| `PUBLIC_URL` | | `https://${{frontend.RAILWAY_PUBLIC_DOMAIN}}` |
+| `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` | | של ענף Neon המתאים לסביבה |
+| `APP_SECRET` | | טקסט אקראי אחר של 32 תווים לפחות |
+
+בנוסף: להוסיף את הכתובת הציבורית ל-Trusted domains ב-Neon Auth, ולהריץ את `db/schema.sql` בענף Neon של הסביבה אם הוא ריק. לכל סביבה סודות וקוד משלה.
 
 ### בדיקות
-בתוך `server/`, אחרי `npm install`: `npm test` בודק את השרת, ו-`npm run test:e2e` בודק את האפליקציה בדפדפן (Edge או Chrome). הבדיקות משתמשות בנתוני הדגמה במסד זמני בזיכרון ולא מתחברות ל-Neon.
+בתוך `frontend/`: `npm test` בודק את קוד הגישה ואת העברת הבקשות. בתוך `backend/`, אחרי `npm install`: `npm test` בודק את ה-API, ו-`npm run test:e2e` בודק את האפליקציה כולה בדפדפן (Edge או Chrome). הבדיקות משתמשות בנתוני הדגמה במסד זמני בזיכרון ולא מתחברות ל-Neon.
 
 באפשרויות 1 ו-2 הנתונים נשמרים ב-`localStorage` של הדפדפן. כדי להתחיל מחדש: "מצב הצגה" ← "איפוס נתונים".
 
 ## מבנה התיקייה
 | נתיב | תוכן |
 |---|---|
-| `tor-hacham/index.html` | האפליקציה (HTML + CSS + JS בקובץ אחד) |
-| `server/` | השרת: הזמנות, כניסת מנהלת ופעולות ניהול, ובדיקות ב-`server/test/` |
+| `frontend/` | דף האפליקציה (`index.html`), קוד הגישה והעברת הבקשות ל-backend |
+| `backend/` | ה-API: הזמנות, כניסת מנהלת ופעולות ניהול מול Neon |
 | `db/schema.sql` | מבנה מסד הנתונים |
-| `railway.json`, `package.json` | הגדרות אירוח |
 | `docs/` | מסמך האפיון (PRD) |
 | `stitch-prd/` | 7 מסכים שעוצבו ב-Stitch לפי האפיון |
 | `un&ui/` | עיצובי השראה ראשונים מ-Stitch |

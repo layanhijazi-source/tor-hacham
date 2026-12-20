@@ -50,14 +50,16 @@ export function fakeNeonAuth() {
 export const HOSTED = 'https://demo.example.test';
 
 /* starts the app on a free port of this computer. `hosted` behaves as on Railway, for the address HOSTED */
-export async function startApp({ db, hosted = false, limits, port = 0 }) {
+/* `site` is the address in the browser, when a frontend stands in front */
+export async function startApp({ db, hosted = false, limits, port = 0, site }) {
   const neon = fakeNeonAuth();
   const server = http.createServer();
   await new Promise(r => server.listen(port, '127.0.0.1', r));
   const at = server.address().port;
-  const origin = hosted ? HOSTED : `http://localhost:${at}`;
+  const origin = site || (hosted ? HOSTED : `http://localhost:${at}`);
+  const proxySecret = hosted ? randomBytes(32).toString('hex') : null;
   server.on('request', createApp({
-    db, hosted, origin, origins: hosted ? [origin] : [origin, `http://127.0.0.1:${at}`],
+    db, hosted, origin, origins: hosted ? [origin] : [origin, origin.replace('localhost', '127.0.0.1')], proxySecret,
     authUrl: 'https://auth.example.test/neondb/auth', secret: randomBytes(32).toString('hex'), limits, fetch: neon.fetch,
   }));
 
@@ -66,7 +68,7 @@ export async function startApp({ db, hosted = false, limits, port = 0 }) {
     const data = raw ?? (body === undefined ? undefined : JSON.stringify(body));
     const q = http.request({
       host: '127.0.0.1', port: at, path, method: method || (data === undefined ? 'GET' : 'POST'),
-      headers: { Host: new URL(origin).host, ...(data !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+      headers: { Host: new URL(origin).host, ...(hosted && { 'X-Proxy-Secret': proxySecret }), ...(data !== undefined && { 'Content-Type': 'application/json' }), ...headers },
     }, s => {
       let text = '';
       s.setEncoding('utf8'); s.on('data', c => { text += c; });
@@ -75,7 +77,7 @@ export async function startApp({ db, hosted = false, limits, port = 0 }) {
     q.on('error', reject);
     q.end(data);
   });
-  return { call, origin, port: at, neon, close: () => new Promise(r => { server.close(r); server.closeAllConnections(); }) };
+  return { call, origin, port: at, neon, proxySecret, close: () => new Promise(r => { server.close(r); server.closeAllConnections(); }) };
 }
 
 /* the next Sunday that is at least two days away, so opening hours are 09:00-19:00 whenever the tests run */
