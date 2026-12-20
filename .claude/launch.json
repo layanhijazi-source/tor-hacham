@@ -6,6 +6,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8765", "--directory", "tor-hacham"],
       "port": 8765
+    },
+    {
+      "name": "tor-hacham-server",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["server/server.js"],
+      "port": 8770
     }
   ]
 }
