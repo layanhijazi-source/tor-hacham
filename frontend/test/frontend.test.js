@@ -128,13 +128,13 @@ describe('site', () => {
   test('a request is passed on whole, with only the headers that the backend needs', async () => {
     const { Cookie } = await inside();
     const r = await call('/api/x/../bookings?a=1', { body: '{"n":"שלום"}', headers: {
-      Cookie: Cookie + '; tor_owner=token123; other=1', Origin: SITE, 'Content-Type': 'application/json', 'X-Real-IP': '203.0.113.5', 'X-Proxy-Secret': 'forged', 'X-Forwarded-For': '1.1.1.1',
+      Cookie: Cookie + '; tor_owner=token123; other=1; tor_customer=token456; xtor_owner=no', Origin: SITE, 'Content-Type': 'application/json', 'X-Real-IP': '203.0.113.5', 'X-Proxy-Secret': 'forged', 'X-Forwarded-For': '1.1.1.1',
     } });
     assert.equal(r.status, 201); assert.equal(r.text, '{"id":7}'); assert.deepEqual(r.headers['set-cookie'], ['tor_owner=abc; HttpOnly']); assert.equal(r.headers['x-internal'], undefined);
     const [q] = got;
     assert.deepEqual([q.method, q.url, q.body], ['POST', '/api/bookings?a=1', '{"n":"שלום"}']);
     assert.deepEqual([q.headers.host, q.headers.origin, q.headers.cookie, q.headers['x-real-ip'], q.headers['x-proxy-secret'], q.headers['x-forwarded-for']],
-      ['demo.example.test', SITE, 'tor_owner=token123', '203.0.113.5', SECRET, undefined]);
+      ['demo.example.test', SITE, 'tor_owner=token123; tor_customer=token456', '203.0.113.5', SECRET, undefined]);
   });
   test('a backend that is down or slow gives a clear answer without details', async () => {
     const headers = await inside(), error = console.error; console.error = () => {};

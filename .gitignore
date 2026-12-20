@@ -4,3 +4,6 @@
 # server secrets and dependencies
 .env
 node_modules/
+
+# made-up accounts for trying the sign-in
+.test-accounts.local

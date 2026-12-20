@@ -1,5 +1,5 @@
 /* The public part: asks for the access code, serves the page and passes /api/ requests on to the backend.
-   The browser talks to one address only, so the owner's cookie stays SameSite=Strict and no other site is allowed in. */
+   The browser talks to one address only, so the sign-in cookies stay SameSite=Strict and no other site is allowed in. */
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -81,12 +81,12 @@ export function createFrontend({ backend, proxySecret, code, origin, origins, ho
   /* Only the headers listed here pass, in both directions. The access cookie stays here. */
   async function forward(req, res, path) {
     const body = await readBody(req);
-    const owner = (req.headers.cookie || '').split(';').map(c => c.trim()).filter(c => c.startsWith('tor_owner=')).join('; ');
+    const signedIn = (req.headers.cookie || '').split(';').map(c => c.trim()).filter(c => /^tor_(owner|customer)=/.test(c)).join('; ');
     const headers = {
       Host: req.headers.host, 'X-Real-IP': client(req), 'X-Proxy-Secret': proxySecret, 'Content-Length': body.length,
       ...(req.headers['content-type'] && { 'Content-Type': req.headers['content-type'] }),
       ...(req.headers.origin && { Origin: req.headers.origin }),
-      ...(owner && { Cookie: owner }),
+      ...(signedIn && { Cookie: signedIn }),
     };
     const { status, type, cookies, data } = await new Promise((resolve, reject) => {
       const q = http.request(backend + path, { method: req.method, headers, signal: AbortSignal.timeout(timeoutMs) }, r => {

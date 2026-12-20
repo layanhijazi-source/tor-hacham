@@ -1,6 +1,5 @@
 /* Settings from backend/.env or from the hosting service, and the check that keeps this server on one chosen Neon branch.
    readConfig() has no side effects, so the tests can call it with any settings. */
-import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { neon } from '@neondatabase/serverless';
 
@@ -42,12 +41,10 @@ export function readConfig(env) {
   const origin = publicOrigin(env);
   const hosted = origin !== null;
 
-  /* a hosted server never guesses: the branch and the secret must be chosen explicitly */
+  /* a hosted server never guesses: the branch must be chosen explicitly */
   if (hosted && !env.NEON_BRANCH_ID) throw new ConfigError('בשרת מתארח חובה להגדיר NEON_BRANCH_ID, המזהה של ענף ההדגמה ב-Neon.');
   const branch = env.NEON_BRANCH_ID || DEV_BRANCH;
   if (!/^br-[a-z0-9-]{3,60}$/.test(branch)) throw new ConfigError('NEON_BRANCH_ID אינו מזהה ענף תקין (br-...).');
-  if (hosted && !env.APP_SECRET) throw new ConfigError('בשרת מתארח חובה להגדיר APP_SECRET.');
-  if (env.APP_SECRET && env.APP_SECRET.length < 32) throw new ConfigError('APP_SECRET צריך להיות באורך 32 תווים לפחות.');
   if (hosted && (env.PROXY_SECRET || '').length < 32) throw new ConfigError('בשרת מתארח חובה להגדיר PROXY_SECRET של 32 תווים לפחות, אותו ערך כמו ב-frontend.');
 
   return {
@@ -60,8 +57,6 @@ export function readConfig(env) {
     /* Railway's private network can use IPv6, and '::' accepts both */
     listenOn: hosted ? '::' : '127.0.0.1',
     proxySecret: env.PROXY_SECRET || null,
-    /* locally a new secret on every start is enough; it only means that older cancellation keys stop working */
-    secret: env.APP_SECRET || randomBytes(32).toString('hex'),
   };
 }
 

@@ -53,7 +53,8 @@ CREATE TABLE public.customers (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   full_name  text NOT NULL,
   phone      text NOT NULL UNIQUE,              -- השרת שומר בפורמט אחיד, כדי שאותו מספר לא יופיע פעמיים
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  auth_user_id text UNIQUE                      -- המשתמשת ב-Neon Auth. ב-my tor/dev העמודה נוספה ב-my-tor-dev/001_login_and_rls.sql
 );
 
 -- held = מועד שמוחזק עבור הצעה; released = החזקה שנדחתה או פקעה

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { randomBytes } from 'node:crypto';
 import { createDb, startApp, ACCOUNTS } from './helpers.js';
 import { createFrontend } from '../../frontend/app.js';
 
@@ -51,15 +52,23 @@ async function bookInChat(service) { await choose(service); await opt('ok|').cli
 describe('with the server', () => {
   let db, app;
   before(async () => { db = await createDb(); });
-  beforeEach(async () => {
+  beforeEach(async ({ name }) => {
     await db.exec('TRUNCATE public.appointments, public.customers, public.availability_blocks, public.activity_log CASCADE');
     app = await startBoth({ db });
     await open(app.origin);
+    if (!name.startsWith('sign-in:')) await customerIn();
   });
   afterEach(async () => { await app.close(); });
   after(async () => { await db.close(); });
   const rows = async () => (await db.query('SELECT id::int AS id, status FROM public.appointments ORDER BY id')).rows;
-  /* the sign-in form must already be open */
+  /* opens an account with made-up details */
+  const ME = { name: 'לקוחת בדיקה', email: 'me@example.test', password: randomBytes(12).toString('hex'), phone: '050-555-0199' };
+  async function signUp() {
+    await act('authtab', 'up'); await page.fill('#a-name', ME.name); await page.fill('#a-email', ME.email); await page.fill('#a-pw', ME.password);
+    await page.press('#a-pw', 'Enter'); await page.locator('#pform').waitFor();
+  }
+  async function customerIn() { await signUp(); await page.fill('#p-phone', ME.phone); await page.press('#p-phone', 'Enter'); await page.locator('#cform').waitFor(); }
+  /* the owner's sign-in form must already be open */
   async function ownerIn() {
     await page.fill('#lemail', ACCOUNTS.owner.email); await page.fill('#lpass', ACCOUNTS.owner.password);
     await page.press('#lpass', 'Enter');
@@ -71,7 +80,7 @@ describe('with the server', () => {
     const [b] = await rows();
     assert.equal(b.status, 'confirmed'); assert.ok((await last().innerText()).includes('מספר התור: ' + b.id));
     const slot = (await state()).bookings.find(x => x.dbId === b.id);
-    await page.reload();
+    await page.reload(); await page.locator('#cform').waitFor();
     await quick('cancel'); await opt('cx|' + slot.id).click(); await opt('cxok|').click();
     await says('התור בוטל');
     assert.deepEqual(await rows(), [{ id: b.id, status: 'cancelled' }]);
@@ -94,33 +103,78 @@ describe('with the server', () => {
     assert.equal((await rows())[0].status, 'cancelled');
   });
 
-  test('a booking without a key goes to the owner and is not shown as cancelled', async () => {
-    await bookInChat('brows');
-    await page.evaluate(k => { const s = JSON.parse(localStorage.getItem(k)); delete s.bookings.find(b => b.dbId).dbKey; localStorage.setItem(k, JSON.stringify(s)); }, KEY);
-    await page.reload();
-    const b = (await state()).bookings.find(x => x.dbId);
-    await quick('cancel'); await opt('cx|' + b.id).click(); await opt('cxok|').click();
-    await says('הועברה לבעלת המכון');
-    assert.equal((await rows())[0].status, 'confirmed'); assert.equal((await state()).bookings.find(x => x.dbId).status, 'confirmed');
+  test('a booking that is not hers is not cancelled', async () => {
+    const other = await app.customer(7);
+    await choose('brows');
+    const [, service, date, start] = (await opt('ok|').getAttribute('data-a')).split('|');
+    const { json } = await other.call('/api/bookings', { body: { service, date, start: +start } });
+    await page.evaluate(([k, id, svc, date, start]) => { const s = JSON.parse(localStorage.getItem(k)); s.bookings.push({ id: 'db' + id, dbId: id, custId: s.cur, svc, date, start, status: 'confirmed', source: 'chat' }); localStorage.setItem(k, JSON.stringify(s)); }, [KEY, json.id, service, date, +start]);
+    await page.reload(); await page.locator('#cform').waitFor();
+    assert.equal((await state()).bookings.filter(b => b.dbId).length, 0, 'her list comes from the server');
+    assert.equal(await page.evaluate(id => fetch('/api/bookings/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).then(r => r.status), json.id), 404);
+    assert.equal((await rows())[0].status, 'confirmed');
   });
 
-  test('deleting the account cancels its appointments in the database, or deletes nothing', async () => {
+  test('sign-in: errors are shown at the field, then sign up, details, sign out and sign in', async () => {
+    await page.locator('#aform').waitFor(); assert.equal(await page.locator('#cform').count(), 0, 'no chat before signing in');
+    const error = async (form, text, field) => {
+      await page.locator(form + ' .ferr', { hasText: text }).waitFor();
+      assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.activeElement.getAttribute('aria-invalid')]), [field, 'true']);
+    };
+    await page.fill('#a-email', ME.email); await page.fill('#a-pw', 'wrong'); await page.press('#a-pw', 'Enter'); await error('#aform', 'שגויים', 'a-pw');
+    await act('authtab', 'up'); await page.press('#a-name', 'Enter'); await error('#aform', 'צריך לכתוב שם', 'a-name');
+    await page.fill('#a-name', 'א'); await page.fill('#a-email', ME.email); await page.fill('#a-pw', 'short'); await page.press('#a-pw', 'Enter'); await error('#aform', 'קצרה מדי', 'a-pw');
+    await signUp();
+    await page.fill('#p-phone', '12'); await page.press('#p-phone', 'Enter'); await error('#pform', 'לא תקין', 'p-phone');
+    await page.fill('#p-phone', ME.phone); await page.press('#p-phone', 'Enter'); await page.locator('#cform').waitFor();
+    assert.ok(!(await page.evaluate(() => document.cookie + JSON.stringify(localStorage))).match(/tor_customer|session_token/), 'scripts cannot read the session');
+    assert.equal(await page.locator('[data-do="cust"]').count(), 0, 'nobody else can be chosen');
+    await bookInChat('mani'); await act('msignout'); await page.getByText('התנתקת.').waitFor();
+    assert.equal(await page.locator('#cform').count(), 0); assert.equal((await state()).bookings.filter(b => b.dbId).length, 0);
+    await page.fill('#a-email', ME.email); await page.fill('#a-pw', ME.password); await page.press('#a-pw', 'Enter');
+    await page.locator('.side .li', { hasText: 'מניקור' }).waitFor();
+  });
+
+  test('sign-in: typed text stays when a late answer arrives, and treatments lead to the form', async () => {
+    const late = [];
+    await page.route(/\/api\/(auth\/session|hours)$/, r => { late.push(r); });
+    await page.reload(); await page.locator('#aform').waitFor();
+    await page.fill('#a-email', ME.email); await page.fill('#a-pw', 'half-typed');
+    assert.equal(late.length, 2); for (const r of late.splice(0)) await r.continue();
+    await page.waitForLoadState('networkidle'); await page.waitForTimeout(200);
+    assert.deepEqual([await page.inputValue('#a-email'), await page.inputValue('#a-pw')], [ME.email, 'half-typed']);
+    await act('mode', 'about'); await act('bookfrom', 'mani'); await page.locator('#aform').waitFor();
+  });
+
+  test('a session that ended asks to sign in again, and nothing is shown as booked', async () => {
+    await choose('facial'); await context.clearCookies({ name: 'tor_customer' });
+    await opt('ok|').click(); await page.getByText('ההתחברות הסתיימה').waitFor();
+    assert.equal(await page.locator('#aform').count(), 1); assert.equal((await rows()).length, 0);
+  });
+
+  test('"reset data" keeps her signed in, with her appointment from the server', async () => {
+    await bookInChat('facial'); await act('demo'); await act('reset');
+    await page.locator('.side .li', { hasText: 'טיפול פנים' }).waitFor();
+    assert.ok((await page.locator('.side h3').first().innerText()).includes('לקוחת'));
+  });
+
+  test('deleting the account removes her details from the database, or deletes nothing', async () => {
     await bookInChat('facial');
-    await page.route('**/api/bookings/cancel', r => r.abort());
+    await page.route('**/api/customer/delete', r => r.abort());
     await opt('priv').click(); await opt('del').click(); await opt('delok').click();
-    await says('החשבון לא נמחק');
+    await says('שום דבר לא נמחק');
     assert.equal((await rows())[0].status, 'confirmed');
-    await page.unroute('**/api/bookings/cancel');
+    await page.unroute('**/api/customer/delete');
     await opt('delok').click();
-    await page.locator('.sys', { hasText: 'נתוני החשבון נמחקו' }).waitFor();
-    assert.equal((await rows())[0].status, 'cancelled');
-    assert.equal((await state()).bookings.filter(b => b.custId === 'c1').length, 0);
+    await page.getByText('השם, הטלפון, התורים והשיחה נמחקו').waitFor();
+    assert.deepEqual([(await rows()).length, (await db.query('SELECT 1 FROM public.customers')).rows.length], [0, 0]);
+    assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(ME.name));
   });
 
   test('a time taken meanwhile by someone else is not confirmed', async () => {
     await choose('facial');
     const [, service, date, start] = (await opt('ok|').getAttribute('data-a')).split('|');
-    assert.equal((await app.call('/api/bookings', { body: { customer: 'c3', service, date, start: +start } })).status, 201);
+    assert.equal((await (await app.customer(3)).call('/api/bookings', { body: { service, date, start: +start } })).status, 201);
     await opt('ok|').click(); await says('המועד כבר נתפס');
     assert.equal((await rows()).length, 1);
   });
@@ -189,9 +243,10 @@ describe('with the server', () => {
       await page.fill('#code', 'wrong-code-1'); await page.keyboard.press('Enter');
       await page.getByRole('alert').waitFor(); assert.ok((await page.getByRole('alert').innerText()).includes('הקוד אינו נכון'));
       await page.getByLabel('קוד גישה').fill('demo-code-123'); await page.getByRole('button', { name: 'כניסה' }).click();
-      await page.locator('.banner').waitFor(); await page.reload(); await page.locator('.banner').waitFor();
+      await page.locator('#aform').waitFor(); await page.reload(); await page.locator('#aform').waitFor();
       assert.ok(!(await page.evaluate(() => document.cookie)).includes('tor_access'));
-      await bookInChat('brows'); assert.equal((await rows()).length, 1);
+      await db.exec('TRUNCATE public.customers CASCADE');
+      await customerIn(); await bookInChat('brows'); assert.equal((await rows()).length, 1);
       await context.clearCookies({ name: 'tor_access' });
       await act('mode', 'admin'); await page.getByLabel('קוד גישה').waitFor();
     } finally { await both.close(); }

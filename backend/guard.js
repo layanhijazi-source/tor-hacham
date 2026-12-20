@@ -1,5 +1,5 @@
-/* Protection for a server that anyone can reach: request limits, and the key that proves who made a booking. */
-import { createHmac, timingSafeEqual } from 'node:crypto';
+/* Protection for a server that anyone can reach: request limits, and a safe comparison of secrets. */
+import { timingSafeEqual } from 'node:crypto';
 
 export function sameText(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !b) return false;
@@ -22,16 +22,7 @@ export function createLimiter(max, windowMs = 60_000, now = Date.now) {
       }
       return ++e.count <= max;
     },
+    giveBack(key) { const e = seen.get(key); if (e && e.count > 0) e.count--; },
     reset(key) { seen.delete(key); },
-  };
-}
-
-/* Customers do not sign in. Whoever books receives a key for that booking only, and cancelling requires it,
-   so knowing or guessing a booking number is not enough. Nothing has to be stored in the database. */
-export function createKeys(secret) {
-  const sign = id => createHmac('sha256', secret).update('cancel-booking:' + id).digest('base64url');
-  return {
-    sign,
-    check: (id, key) => sameText(key, sign(id)),
   };
 }
