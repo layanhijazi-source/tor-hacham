@@ -174,6 +174,25 @@ describe('with the server', () => {
   });
 });
 
+test('access code: asked first, works by keyboard, then the customer books; a lost cookie asks again', async () => {
+  const db = await createDb(), app = await startApp({ db, accessCode: 'demo code 123' });
+  try {
+    await open(app.origin);
+    assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+    await page.setViewportSize({ width: 375, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits a phone');
+    await page.keyboard.type('wrong code'); await page.keyboard.press('Enter');
+    await page.getByRole('alert').waitFor();
+    await page.getByLabel('קוד גישה').fill('demo code 123'); await page.keyboard.press('Enter');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('.msgs').waitFor();
+    await bookInChat('brows');
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM public.appointments WHERE status = 'confirmed'")).rows[0].n, 1);
+    await context.clearCookies(); await quick('book'); await opt('svc|brows').click();
+    await page.getByLabel('קוד גישה').waitFor();
+  } finally { await app.close(); await db.close(); }
+});
+
 describe('without a server (regression)', () => {
   let server, requests;
   beforeEach(async () => {

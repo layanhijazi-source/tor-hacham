@@ -5,6 +5,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { createAccess, accessPage, MIN_CODE } from './access.js';
 
 const PAGE = fileURLToPath(new URL('./index.html', import.meta.url));
 
@@ -15,7 +16,9 @@ const MAX_BODY = 16_384;
 class TooLarge extends Error {}
 const pass = headers => Object.fromEntries(Object.entries(headers).filter(([k]) => !HOP.has(k.toLowerCase())));
 
-export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs = 15_000 }) {
+export function createFrontend({ backendUrl, origin, origins, hosted, accessCode = null, timeoutMs = 15_000 }) {
+  if (hosted && !accessCode) throw new Error('a hosted site needs an access code');
+  const access = accessCode ? createAccess({ code: accessCode, secure: hosted }) : null;
   const backend = backendUrl ? new URL(backendUrl) : null;
   const HOSTS = new Set(origins.map(o => new URL(o).host));
 
@@ -48,6 +51,24 @@ export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs 
     });
     const flag = backend ? '<script>window.TOR_API=true</script>' : '';
     res.end(html.replace(mark, mark + flag).replaceAll('<script>', `<script nonce="${nonce}">`));
+  }
+
+  /* 'same-origin' and not 'no-referrer', because with the latter browsers send "Origin: null" with the form */
+  function askForCode(res, status) {
+    res.writeHead(status, {
+      ...SAFE, 'Referrer-Policy': 'same-origin', 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    res.end(accessPage(status));
+  }
+  async function enter(req, res) {
+    if (req.headers.origin && !origins.includes(req.headers.origin)) return json(res, 403, { error: 'forbidden' });
+    let data;
+    try { data = await body(req); } catch (e) { if (e instanceof TooLarge) return json(res, 413, { error: 'body too large' }); throw e; }
+    const r = access.enter(new URLSearchParams(data.toString('utf8')).get('code') || '', client(req));
+    if (r.status !== 200) return askForCode(res, r.status);
+    res.writeHead(303, { ...SAFE, Location: '/', 'Set-Cookie': r.cookie });
+    res.end();
   }
 
   /* The whole body is read first and sent on with its exact length. Passing a stream on as it arrives could let
@@ -96,6 +117,15 @@ export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs 
     try { url = new URL(req.url, origin); } catch { return json(res, 400, { error: 'invalid address' }); }
     if (url.origin !== new URL(origin).origin) return json(res, 400, { error: 'invalid address' });
 
+    /* everything below, the API included, is only for those who entered the code */
+    if (access) {
+      if (req.method === 'POST' && url.pathname === '/access') return enter(req, res);
+      if (!access.has(req)) {
+        if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'access' });
+        return req.method === 'GET' ? askForCode(res, 200) : json(res, 401, { error: 'access' });
+      }
+    }
+
     /* the normalised path is passed on, so "/api/../x" never reaches the backend as something else */
     if (url.pathname.startsWith('/api/')) {
       return backend ? proxy(req, res, url.pathname + url.search) : json(res, 404, { error: 'not found' });
@@ -125,12 +155,16 @@ export function readFrontendConfig(env) {
     if (!/^https?:$/.test(b.protocol) || b.pathname !== '/' || b.search || b.username) throw new Error('BACKEND_URL צריכה להיות כתובת בלי נתיב, למשל http://backend.railway.internal:8080');
     backendUrl = b.href;
   }
+  /* a public site never opens without a code; locally it is optional */
+  const accessCode = (env.ACCESS_CODE || '').trim() || null;
+  if (raw && !accessCode) throw new Error('בשרת מתארח חובה להגדיר ACCESS_CODE, קוד הגישה לאתר.');
+  if (accessCode && accessCode.length < MIN_CODE) throw new Error(`ACCESS_CODE צריך להיות באורך ${MIN_CODE} תווים לפחות.`);
   if (raw) {
     let u;
     try { u = new URL(raw); } catch { throw new Error('PUBLIC_URL אינה כתובת תקינה.'); }
     if (u.protocol !== 'https:' || u.pathname !== '/' || u.search || u.hash || u.username) throw new Error('PUBLIC_URL צריכה להיות כתובת https בלי נתיב.');
-    return { port, hosted: true, backendUrl, origin: u.origin, origins: [u.origin], listenOn: '::' };
+    return { port, hosted: true, backendUrl, accessCode, origin: u.origin, origins: [u.origin], listenOn: '::' };
   }
   const origin = `http://localhost:${port}`;
-  return { port, hosted: false, backendUrl, origin, origins: [origin, `http://127.0.0.1:${port}`], listenOn: '127.0.0.1' };
+  return { port, hosted: false, backendUrl, accessCode, origin, origins: [origin, `http://127.0.0.1:${port}`], listenOn: '127.0.0.1' };
 }

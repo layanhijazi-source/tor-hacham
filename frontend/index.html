@@ -534,7 +534,10 @@ async function callApi(path,body){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),10000);
   try{
     const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:c.signal}:{signal:c.signal});
-    const d=await r.json();return {status:r.status,data:d};
+    const d=await r.json();
+    /* the access code expired or was changed: the reloaded page asks for it */
+    if(r.status===401&&d.error==='access')location.reload();
+    return {status:r.status,data:d};
   }catch(e){return {status:0,data:{}}}finally{clearTimeout(t)}
 }
 /* free in the database and also in this browser, where cancellations, waitlist and blocks are still kept */

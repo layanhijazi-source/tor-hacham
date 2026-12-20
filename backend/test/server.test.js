@@ -1,11 +1,12 @@
 /* npm test: settings, booking rules, customer cancellation, owner permissions and protection of a public server */
-import { test, describe, before, after, beforeEach } from 'node:test';
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readConfig, assertBranch, ConfigError } from '../config.js';
 import { createLimiter, createKeys } from '../guard.js';
 import { MAX_UPCOMING } from '../booking.js';
 import { createDb, startApp, nextSunday, ACCOUNTS, HOSTED } from './helpers.js';
-import { readFrontendConfig } from '../../frontend/web.js';
+import { readFrontendConfig, createFrontend } from '../../frontend/web.js';
+import { createAccess } from '../../frontend/access.js';
 
 const DAY = nextSunday();
 const quiet = console.log;
@@ -320,11 +321,74 @@ describe('server', () => {
     });
     test('settings: local by default, https only when public, and a backend address without a path', () => {
       assert.deepEqual(readFrontendConfig({}).origins, ['http://localhost:8770', 'http://127.0.0.1:8770']);
-      const c = readFrontendConfig({ RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app', BACKEND_URL: 'http://backend.railway.internal:8080' });
+      const c = readFrontendConfig({ ACCESS_CODE: 'demo-code', RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app', BACKEND_URL: 'http://backend.railway.internal:8080' });
       assert.equal(c.origin, 'https://x.up.railway.app'); assert.equal(c.listenOn, '::'); assert.equal(c.hosted, true);
-      for (const env of [{ RAILWAY_ENVIRONMENT_ID: 'e' }, { PUBLIC_URL: 'http://x.example' }, { BACKEND_URL: 'http://b/api' }, { BACKEND_URL: 'ftp://b' }]) {
+      for (const env of [{ RAILWAY_ENVIRONMENT_ID: 'e' }, { PUBLIC_URL: 'http://x.example', ACCESS_CODE: 'demo-code' }, { BACKEND_URL: 'http://b/api' }, { BACKEND_URL: 'ftp://b' }]) {
         assert.throws(() => readFrontendConfig(env), JSON.stringify(env));
       }
+    });
+  });
+
+  describe('access code', () => {
+    const CODE = 'demo code 123';
+    let site;
+    beforeEach(async () => { site = await startApp({ db, hosted: true, accessCode: CODE }); });
+    afterEach(async () => { await site.close(); });
+    const enter = (code, headers = {}) => site.call('/access', { raw: new URLSearchParams({ code }).toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers } });
+    const ip = n => ({ 'X-Real-IP': '203.0.113.' + n });
+
+    test('a public site cannot start without a code, or with a short one', () => {
+      for (const ACCESS_CODE of [undefined, '', '   ', 'short']) assert.throws(() => readFrontendConfig({ PUBLIC_URL: HOSTED, ACCESS_CODE }), /ACCESS_CODE/);
+      assert.throws(() => createFrontend({ hosted: true, origin: HOSTED, origins: [HOSTED] }));
+      assert.equal(readFrontendConfig({}).accessCode, null);
+    });
+    test('without the code there is only the question: no app, no API', async () => {
+      for (const p of ['/', '/index.html', '/x']) {
+        const r = await site.call(p);
+        assert.ok(r.text.includes('קוד גישה'), p); assert.ok(!r.text.includes('<script'), p); assert.ok(!r.text.includes('TOR_API'), p);
+      }
+      for (const p of ['/api/hours', '/x/../api/hours', '/api/admin/calendar']) {
+        const r = await site.call(p);
+        assert.equal(r.status, 401, p); assert.deepEqual(r.json, { error: 'access' }, p);
+      }
+      assert.equal((await site.call('/api/bookings', { body: { customer: 'c1', service: 'facial', date: DAY, start: 540 } })).status, 401);
+      assert.equal((await site.call('/healthz')).status, 200);
+    });
+    test('a wrong code is refused and not repeated on the page; the right one opens the site', async () => {
+      const no = await enter('<b>wrong</b>');
+      assert.equal(no.status, 401); assert.ok(!no.text.includes('wrong')); assert.equal(no.headers['set-cookie'], undefined);
+      const yes = await enter(' ' + CODE + ' ');
+      assert.equal(yes.status, 303); assert.equal(yes.headers.location, '/');
+      const set = yes.headers['set-cookie'][0];
+      for (const flag of ['Secure', 'HttpOnly', 'SameSite=Lax']) assert.ok(set.includes(flag), flag);
+      assert.ok(!set.includes(CODE));
+      const H = { headers: { Cookie: set.split(';')[0] } };
+      assert.ok((await site.call('/', H)).text.includes('window.TOR_API=true</script>'));
+      assert.equal((await site.call('/api/hours', H)).status, 200);
+      assert.equal((await site.call('/api/admin/calendar', H)).status, 401, 'the code does not make anyone the owner');
+    });
+    test('a changed cookie, another site and a hidden second request are refused', async () => {
+      const good = (await enter(CODE)).headers['set-cookie'][0].split(';')[0];
+      const [until, mac] = good.slice('tor_access='.length).split('.');
+      for (const c of [`tor_access=${Number(until) + 1}.${mac}`, `tor_access=${until}.${'A'.repeat(43)}`, 'tor_access=1', 'tor_access=']) {
+        assert.equal((await site.call('/api/hours', { headers: { Cookie: c } })).status, 401, c);
+      }
+      assert.equal((await enter(CODE, { Origin: 'https://evil.example' })).status, 403);
+      assert.equal((await enter(CODE, { Host: 'evil.example' })).status, 403);
+    });
+    test('guessing is stopped per address, also in parallel', async () => {
+      const all = await Promise.all(Array.from({ length: 9 }, () => enter('guess', ip(1))));
+      assert.equal(all.filter(r => r.status === 401).length, 5); assert.equal(all.filter(r => r.status === 429).length, 4);
+      assert.equal((await enter(CODE, ip(1))).status, 429);
+      assert.equal((await enter(CODE, ip(2))).status, 303);
+    });
+    test('the cookie ends after a week, or when the code changes', () => {
+      let t = 1_800_000_000_000;
+      const a = createAccess({ code: CODE, secure: true, now: () => t }), b = createAccess({ code: 'another code', secure: true, now: () => t });
+      const req = { headers: { cookie: a.enter(CODE, 'x').cookie.split(';')[0] } };
+      assert.equal(a.has(req), true); assert.equal(b.has(req), false);
+      t += 7 * 864e5 - 1000; assert.equal(a.has(req), true);
+      t += 2000; assert.equal(a.has(req), false);
     });
   });
 
