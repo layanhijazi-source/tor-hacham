@@ -123,6 +123,8 @@
 
 ## שרת ומסד נתונים
 - `db/schema.sql` – 11 הטבלאות ונתוני הבסיס. הורץ בענף `dev` של פרויקט Neon `my tor` ב-18.12.2026, ולא ב-`production`.
+- `db/my-tor-dev/001_login_and_rls.sql` – תוספת שהורצה על ענף `dev` ב-20.12.2026 ואינה ב-`db/schema.sql`: RLS על כל הטבלאות, `customers.auth_user_id`, הטריגר `appointments_fill()` והפונקציה `busy_slots()`. היא נכתבה לגרסה הקודמת, שבה הדפדפן פנה ישירות ל-Neon Data API. ה-backend מתחבר כבעלים של המסד ולכן RLS לא חל עליו. קביעה וביטול נבדקו ב-SQL מול ענף `dev` (ובוטלו ב-rollback), אבל השרת עצמו עוד לא הורץ מולו. `000_schema.sql` הוא צילום של הטבלאות והקטלוג.
+- פרויקט `my tor` שייך לארגון של לנה ב-Neon. לקבלת כתובת החיבור דרך `neonctl` צריך הרשאת Editor.
 - **שני שירותים:** `frontend/` מגיש את `index.html` (עם ה-CSP והדגל `window.TOR_API`) ומעביר כל בקשה שמתחילה ב-`/api/` אל `BACKEND_URL`, עם ה-Host וה-Origin של המבקרת ועם `X-Real-IP`. הנתיב מנורמל לפני ההעברה. בלי `BACKEND_URL` הדף הוא הדגמה בדפדפן בלבד. כך לאתר יש כתובת אחת, והעוגייה של המנהלת (`SameSite=Strict`) ממשיכה לעבוד.
 - `backend/` – שרת Node.js בלי הדף. `server.js` רק מפעיל; `app.js` – ה-API; `booking.js` – הזמנות וביטול בידי לקוחה; `admin.js` – פעולות הניהול; `auth.js` – כניסה; `guard.js` – הגבלת קצב ומפתחות ביטול; `config.js` – הגדרות, והבדיקה שהחיבור הוא לענף שהוגדר (אחרת השרת לא עולה). ההגדרות נמצאות רק ב-`backend/.env`, שלא נכנס ל-git, או ב-Variables של האירוח. החיבור למסד הוא דרך HTTPS (`@neondatabase/serverless`), כי יש רשתות שחוסמות את פורט 5432.
 - הפעלה: ב-`backend/`: `npm install`, העתקת `.env.example` ל-`.env` עם הכתובת של `dev`, ו-`npm start` (פורט 8771). ב-`frontend/`: העתקת `.env.example` ל-`.env` ו-`npm start`, ואז פתיחת http://localhost:8770.
