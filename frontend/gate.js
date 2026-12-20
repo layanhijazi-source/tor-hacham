@@ -18,6 +18,7 @@ export function createLimiter(max, windowMs = 60_000, now = Date.now) {
       }
       return ++e.count <= max;
     },
+    giveBack(key) { const e = seen.get(key); if (e && e.count > 0) e.count--; },
   };
 }
 

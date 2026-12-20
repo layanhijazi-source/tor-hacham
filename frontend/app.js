@@ -68,10 +68,12 @@ export function createFrontend({ backend, proxySecret, code, origin, origins, ho
   }
 
   async function enter(req, res) {
-    if (!attempts.take(client(req))) return askForCode(res, 429, 'many');
+    const who = client(req);
+    if (!attempts.take(who)) return askForCode(res, 429, 'many');
     if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers['content-type'] || '')) throw new BadRequest('form only');
     const given = new URLSearchParams((await readBody(req)).toString('utf8')).get('code');
     if (!gate.accepts(given)) return askForCode(res, 401, 'wrong');
+    attempts.giveBack(who);                  // only wrong codes count, so people who share one network do not block each other
     res.writeHead(303, { ...SAFE, Location: '/', 'Set-Cookie': gate.cookie() });
     res.end();
   }

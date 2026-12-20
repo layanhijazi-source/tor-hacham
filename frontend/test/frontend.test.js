@@ -98,6 +98,11 @@ describe('site', () => {
     assert.equal((await enter(CODE, '203.0.113.9')).status, 429, 'also the right code has to wait');
     assert.equal((await enter(CODE, '203.0.113.2')).status, 303);
   });
+  test('a whole class behind one address can enter, and that does not give extra guesses', async () => {
+    for (let i = 0; i < 12; i++) assert.equal((await enter(CODE, '203.0.113.7')).status, 303);
+    const all = await Promise.all(Array.from({ length: 8 }, () => enter('wrong', '203.0.113.7')));
+    assert.equal(all.filter(x => x.status === 401).length, 5);
+  });
   test('the code page: form checks, and a form from another site is refused', async () => {
     assert.equal((await call('/access', { body: 'code=' + CODE, headers: { ...FORM, Origin: 'https://evil.example' } })).status, 403);
     assert.equal((await call('/access', { body: '{}', headers: { 'Content-Type': 'application/json' } })).status, 400);

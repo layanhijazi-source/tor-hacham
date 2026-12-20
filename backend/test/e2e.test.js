@@ -182,16 +182,19 @@ describe('with the server', () => {
 
   test('the access code opens the demo, stays after a reload, and a wrong one does not', async () => {
     const both = await startBoth({ db, code: 'demo-code-123' });
-    await page.goto(both.origin);
-    assert.equal(await page.locator('#app').count(), 0, 'nothing of the app is sent before the code');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'code');
-    await page.fill('#code', 'wrong-code-1'); await page.keyboard.press('Enter');
-    await page.getByRole('alert').waitFor(); assert.ok((await page.getByRole('alert').innerText()).includes('הקוד אינו נכון'));
-    await page.getByLabel('קוד גישה').fill('demo-code-123'); await page.getByRole('button', { name: 'כניסה' }).click();
-    await page.locator('.banner').waitFor(); await page.reload(); await page.locator('.banner').waitFor();
-    assert.ok(!(await page.evaluate(() => document.cookie)).includes('tor_access'));
-    await bookInChat('brows'); assert.equal((await rows()).length, 1);
-    await both.close();
+    try {
+      await page.goto(both.origin);
+      assert.equal(await page.locator('#app').count(), 0, 'nothing of the app is sent before the code');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'code');
+      await page.fill('#code', 'wrong-code-1'); await page.keyboard.press('Enter');
+      await page.getByRole('alert').waitFor(); assert.ok((await page.getByRole('alert').innerText()).includes('הקוד אינו נכון'));
+      await page.getByLabel('קוד גישה').fill('demo-code-123'); await page.getByRole('button', { name: 'כניסה' }).click();
+      await page.locator('.banner').waitFor(); await page.reload(); await page.locator('.banner').waitFor();
+      assert.ok(!(await page.evaluate(() => document.cookie)).includes('tor_access'));
+      await bookInChat('brows'); assert.equal((await rows()).length, 1);
+      await context.clearCookies({ name: 'tor_access' });
+      await act('mode', 'admin'); await page.getByLabel('קוד גישה').waitFor();
+    } finally { await both.close(); }
   });
 
   test('the page still says that this is a demo', async () => {
