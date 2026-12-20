@@ -319,7 +319,8 @@ const dkey=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const dof=k=>{const p=k.split('-');return new Date(+p[0],+p[1]-1,+p[2])};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const svc=id=>SERVICES.find(s=>s.id===id);
-const cust=id=>CUSTOMERS.find(c=>c.id===id);
+/* a signed-in user who signed out may still own waitlist entries or chats in this browser: show a neutral name */
+const cust=id=>CUSTOMERS.find(c=>c.id===id)||{id,name:'לקוחה מחוברת',phone:''};
 const first=n=>n.split(' ')[0];
 const cd=ms=>{ms=Math.max(0,ms);const s=Math.floor(ms/1000);return pad(Math.floor(s/60))+':'+pad(s%60)};
 
@@ -340,10 +341,86 @@ async function authReq(path,body){
 async function loadSession(){
   try{const j=await authReq('/get-session');AUTH.user=j&&j.user||null}catch(e){AUTH.user=null}
   AUTH.ready=true;render();
+  if(AUTH.user)dbStart();
+}
+
+/* ---------- Neon Data API: the signed-in user's own customer row and bookings ----------
+   Rules live in the database (db/my-tor-dev/001_login_and_rls.sql): each user reads and writes only her
+   own customer row and appointments, overlaps are refused by appointments_no_overlap, and the server sets
+   price, length and buffer. busy_slots() shows when the calendar is taken, without names. */
+const API_URL='https://ep-quiet-queen-bh4kl0da.apirest.c-10.eu-central-1.aws.neon.tech/neondb/rest/v1';
+const DB={cust:null,needPhone:false,jwt:null,jwtAt:0,err:''};
+async function dbToken(){
+  if(DB.jwt&&Date.now()-DB.jwtAt<10*MIN)return DB.jwt;   /* Neon's JWT lives about 15 minutes */
+  const j=await authReq('/token');DB.jwt=j.token;DB.jwtAt=Date.now();return DB.jwt;
+}
+async function api(path,opt){
+  opt=opt||{};
+  const r=await fetch(API_URL+path,{method:opt.method||'GET',body:opt.body?JSON.stringify(opt.body):undefined,
+    headers:{Authorization:'Bearer '+await dbToken(),'Content-Type':'application/json',Prefer:'return=representation'}});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){const e=new Error((j&&j.message)||'db error');e.code=j&&j.code;throw e}
+  return j;
+}
+const meId=()=>DB.cust?'u'+DB.cust.id:null;
+const isMe=cid=>!!DB.cust&&cid===meId();
+/* the signed-in user joins the demo customers as her own chat; other users' chats in this browser stay hidden */
+function addMe(){
+  for(let i=CUSTOMERS.length-1;i>=0;i--)if(CUSTOMERS[i].db)CUSTOMERS.splice(i,1);
+  const c={id:meId(),name:DB.cust.full_name,phone:DB.cust.phone,db:true};
+  CUSTOMERS.unshift(c);
+  if(!S.chats[c.id])S.chats[c.id]=introMsgs(c,()=>++S.seq,fmt(nowMin()));
+  S.cur=c.id;
+}
+function dropMe(){
+  for(let i=CUSTOMERS.length-1;i>=0;i--)if(CUSTOMERS[i].db)CUSTOMERS.splice(i,1);
+  S.bookings=S.bookings.filter(b=>!b.dbId);S.blocks=S.blocks.filter(b=>!b.db);
+  if(!CUSTOMERS.some(c=>c.id===S.cur))S.cur='c1';
+  Object.assign(DB,{cust:null,needPhone:false,jwt:null,jwtAt:0,err:''});
+}
+async function dbStart(){
+  try{const rows=await api('/customers?select=id,full_name,phone');
+    if(rows.length){DB.cust=rows[0];DB.needPhone=false;addMe();await dbSync()}else DB.needPhone=true;
+  }catch(e){DB.err='לא הצלחנו לטעון את הנתונים שלך מהמסד. התורים שלך לא יוצגו.';toast(DB.err)}
+  save();render();
+}
+const mins=d=>d.getHours()*60+d.getMinutes();
+/* pull her confirmed appointments and the busy times of everyone else into the local state */
+async function dbSync(){
+  if(!DB.cust)return;
+  const from=dof(nowKey()),to=new Date(from);to.setDate(to.getDate()+22);
+  const [mine,busyRows]=await Promise.all([
+    api('/appointments?select=id,service_id,starts_at,source&status=eq.confirmed'),
+    api('/rpc/busy_slots',{method:'POST',body:{from_ts:from.toISOString(),to_ts:to.toISOString()}})]);
+  S.bookings=S.bookings.filter(b=>!b.dbId);S.blocks=S.blocks.filter(b=>!b.db);
+  mine.forEach(a=>{const d=new Date(a.starts_at);
+    S.bookings.push({id:'db'+a.id,dbId:a.id,custId:meId(),svc:a.service_id,date:dkey(d),start:mins(d),status:'confirmed',source:a.source==='waitlist'?'waitlist':'chat'})});
+  busyRows.forEach((x,i)=>{const a=new Date(x.starts_at),b=new Date(x.busy_until);if(dkey(a)!==dkey(b))return;
+    S.blocks.push({id:'dbx'+i,db:true,date:dkey(a),start:mins(a),end:mins(b),reason:x.kind==='block'?'חסימה (מהמסד)':'תפוס (לקוחה אחרת)'})});
+}
+/* booking is confirmed to her only after the database saved it */
+function dbBook(cid,sid,date,m){
+  api('/appointments',{method:'POST',body:{customer_id:DB.cust.id,service_id:sid,starts_at:new Date(startMs(date,m)).toISOString()}})
+    .then(rows=>{const a=rows[0];const b=addBooking(cid,sid,date,m,'chat');b.id='db'+a.id;b.dbId=a.id;ui.flash=b.id;
+      logEv(cust(cid).name+' קבעה '+svc(sid).name+' '+dayLabel(date)+' '+fmt(m)+' (נשמר במסד)');
+      say(cid,'bot','התור נקבע ונשמר ✅\n'+svc(sid).name+' · '+dayLabel(date)+' · '+fmt(m)+'\n'+svc(sid).price+' ₪. נשמח לראות אותך!',[copyBtn(b)].concat(menuBtns()))})
+    .catch(e=>{console.warn('Neon booking failed',e);
+      if(e.code==='23P01'){say(cid,'bot','המועד נתפס בינתיים, ולכן התור לא נקבע. נבחר שעה אחרת?',[{l:'שעות פנויות',a:'day|'+sid+'|'+date}]);return dbSync().catch(()=>{})}
+      say(cid,'bot','לא הצלחתי לשמור את התור במסד, ולכן הוא לא נקבע. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'ok|'+sid+'|'+date+'|'+m},{l:'שעה אחרת',a:'day|'+sid+'|'+date}])})
+    .finally(()=>{save();render()});
+}
+function dbCancel(b,cid){
+  api('/appointments?id=eq.'+b.dbId,{method:'PATCH',body:{status:'cancelled'}})
+    .then(rows=>{if(!rows.length)throw new Error('not cancelled');
+      if(cancelBooking(b.id,cid,true))say(cid,'bot','התור בוטל ונשמר. תודה שעדכנת אותנו 🌸',menuBtns());else say(cid,'bot','לא ניתן לבטל את התור הזה.',menuBtns())})
+    .catch(()=>say(cid,'bot','לא הצלחתי לשמור את הביטול במסד, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]))
+    .finally(()=>{save();render()});
 }
 
 /* ---------- state ---------- */
 let S=load()||seed();
+/* database copies are pulled fresh after sign-in (dbSync), never trusted from localStorage */
+S.bookings=S.bookings.filter(b=>!b.dbId);S.blocks=S.blocks.filter(b=>!b.db);
 let ui={confirm:null,flash:null,animFrom:0};
 function load(){try{const r=localStorage.getItem(KEY);if(r){const x=JSON.parse(r);if(x&&x.v===2)return x}}catch(e){}return null}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
@@ -427,12 +504,14 @@ function addBooking(cid,sid,date,start,source){
   const b={id:uid('b'),custId:cid,svc:sid,date,start,status:'confirmed',source:source||'chat'};
   S.bookings.push(b);ui.flash=b.id;return b;
 }
-function cancelBooking(bid,by){
+function cancelBooking(bid,by,saved){
   const b=S.bookings.find(x=>x.id===bid);
   if(!b||b.status!=='confirmed')return false;
   if(by!=='owner'&&b.custId!==by)return false;       /* a client can only touch her own booking */
   if(by!=='owner'&&startMs(b.date,b.start)<=vnow())return false;   /* after the start a person decides */
   b.status='cancelled';b.cancelledAt=vnow();
+  /* cancelled from the owner view or account deletion: save it in the database too */
+  if(b.dbId&&!saved)api('/appointments?id=eq.'+b.dbId,{method:'PATCH',body:{status:'cancelled'}}).catch(()=>toast('הביטול לא נשמר במסד. הוא יחזור ברענון הבא.'));
   logEv(cust(b.custId).name+': '+svc(b.svc).name+' '+dayLabel(b.date)+' '+fmt(b.start)+' בוטל'+(by==='owner'?' בידי בעלת המכון':''));
   if(by==='owner')say(b.custId,'bot','התור שלך ל'+svc(b.svc).name+' '+bDay(b.date)+' בשעה '+fmt(b.start)+' בוטל על ידי המכון. אפשר לקבוע מועד חדש.',menuBtns());
   fillSlot(b.date,b.start);
@@ -574,6 +653,7 @@ function run(cid,a,label,mid){
     case 'ok':{const sid=p[1],date=p[2],m=+p[3];
       if(!isFree(date,m,sid)||custConflict(cid,date,m,sid)){say(cid,'bot','המועד כבר נתפס או חופף לתור אחר שלך. נבחר שעה אחרת?',[{l:'שעות פנויות',a:'day|'+sid+'|'+date}]);break}
       if(!commit()){say(cid,'bot','לא הצלחתי לשמור את התור בגלל תקלה, ולכן הוא לא נקבע. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'ok|'+sid+'|'+date+'|'+m},{l:'שעה אחרת',a:'day|'+sid+'|'+date}]);break}
+      if(isMe(cid)){say(cid,'bot','רגע, שומרת את התור…');dbBook(cid,sid,date,m);break}
       const b=addBooking(cid,sid,date,m,'chat');logEv(cust(cid).name+' קבעה '+svc(sid).name+' '+dayLabel(date)+' '+fmt(m));
       say(cid,'bot','התור נקבע ✅\n'+svc(sid).name+' · '+dayLabel(date)+' · '+fmt(m)+'\n'+svc(sid).price+' ₪. נשמח לראות אותך!',[copyBtn(b)].concat(menuBtns()));break}
     case 'mine':{const bs=S.bookings.filter(b=>b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow()).sort((a,b)=>startMs(a.date,a.start)-startMs(b.date,b.start));
@@ -593,6 +673,7 @@ function run(cid,a,label,mid){
     case 'cxok':{const b=S.bookings.find(x=>x.id===p[1]);
       if(b&&b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)<=vnow()){handover(cid,'ביטול אחרי תחילת התור ('+svc(b.svc).name+' '+fmt(b.start)+')');break}
       if(b&&b.custId===cid&&b.status==='confirmed'&&!commit()){say(cid,'bot','לא הצלחתי לשמור את הביטול בגלל תקלה, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]);break}
+      if(b&&b.dbId&&b.custId===cid&&b.status==='confirmed'){say(cid,'bot','רגע, מבטלת…');dbCancel(b,cid);break}
       if(cancelBooking(p[1],cid))say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸',menuBtns());else say(cid,'bot','לא ניתן לבטל את התור הזה.',menuBtns());break}
     case 'wl':{const act=S.waitlist.filter(w=>w.custId===cid&&(w.status==='waiting'||w.status==='offered'));
       say(cid,'bot','לאיזה טיפול להצטרף לרשימת ההמתנה?'+(act.length?'\nאפשר גם לצאת מרשימה שאת כבר בה:':''),svcBtns('wls|').concat(act.map(w=>({l:'יציאה: '+wlDesc(w),a:'wlx|'+w.id}))));break}
@@ -678,6 +759,8 @@ function srBadge(n,what){return `<span class="badge" aria-hidden="true">${n}</sp
 function render(){
   const app=$('#app');
   if(!AUTH.user){app.innerHTML=authView();return}
+  if(DB.needPhone){app.innerHTML=profileView();return}
+  if(!CUSTOMERS.some(c=>c.id===S.cur))S.cur=meId()||'c1';
   const keepScroll=window.scrollY;
   const fk=focusKey(document.activeElement);
   const h1={customer:'שיחת לקוחה',admin:'ניהול המכון'}[S.mode];
@@ -719,9 +802,23 @@ function authView(){
       <button class="btn pri" type="submit" ${AUTH.busy?'disabled':''}>${AUTH.busy?'רגע…':up?'יצירת חשבון':'התחברות'}</button>
     </form></section></main></div>`;
 }
+function profileView(){
+  return `<div class="wrap"><header class="top"><div class="brand"><div><b>${I18N[LANG].brand}</b><small>${I18N[LANG].tagline}</small></div></div>
+    <div class="who-in"><button class="btn ghost sm" data-do="signout">התנתקות</button></div></header>
+  <div class="banner"><span><b>סביבת הדגמה.</b> אפשר לכתוב מספר בדוי, למשל 050-555-0199.</span></div>
+  <main id="main" tabindex="-1"><section class="auth card" aria-labelledby="pf-h">
+    <h1 id="pf-h">עוד פרט אחד</h1>
+    <p class="muted" style="margin:0">כדי לקבוע תורים צריך שם וטלפון. הם נשמרים במסד הנתונים, רק לצורך ניהול התורים שלך.</p>
+    <form id="pform" novalidate>
+      <label for="p-name">שם מלא</label><input id="p-name" autocomplete="name" value="${esc(AUTH.user.name||'')}" required>
+      <label for="p-phone">טלפון</label><input id="p-phone" type="tel" autocomplete="tel" dir="ltr" required>
+      <div class="err" id="p-err" role="alert" hidden></div>
+      <button class="btn pri" type="submit">שמירה והמשך</button>
+    </form></section></main></div>`;
+}
 function customerView(){
   const th=S.chats[S.cur]||[];
-  const chips=CUSTOMERS.map(c=>{const n=pendingOffers(c.id).length;return `<button class="pill" data-do="cust" data-id="${c.id}" aria-pressed="${S.cur===c.id}">${esc(c.name)}${n?srBadge(n,'הצעות ממתינות'):''}</button>`}).join('');
+  const chips=CUSTOMERS.map(c=>{const n=pendingOffers(c.id).length;return `<button class="pill" data-do="cust" data-id="${c.id}" aria-pressed="${S.cur===c.id}">${esc(c.name)}${c.db?' (את, נשמר במסד)':''}${n?srBadge(n,'הצעות ממתינות'):''}</button>`}).join('');
   const msgs=th.map(m=>{
     if(m.from==='sys')return `<div class="sys">${esc(m.text)}</div>`;
     const pop=m.id>ui.animFrom?' pop':'';
@@ -884,7 +981,7 @@ document.addEventListener('click',e=>{
   switch(d.do){
     case 'mode':S.mode=d.v;break;
     case 'authtab':AUTH.tab=d.v;AUTH.err='';render();{const f=$('#a-name')||$('#a-email');if(f)f.focus()}return;
-    case 'signout':authReq('/sign-out',{}).catch(()=>{}).finally(()=>{AUTH.user=null;AUTH.tab='in';render();toast('התנתקת')});return;
+    case 'signout':authReq('/sign-out',{}).catch(()=>{}).finally(()=>{AUTH.user=null;AUTH.tab='in';dropMe();save();render();toast('התנתקת')});return;
     case 'cust':S.cur=d.id;break;
     case 'bookfrom':S.mode='customer';run(S.cur,'svc|'+d.v,svc(d.v).name);return;
     case 'tab':S.tab=d.v;break;
@@ -902,11 +999,24 @@ document.addEventListener('click',e=>{
     case 'step':{const i=+d.v;if(S.demo===i&&STEPS[i].run())S.demo=i+1;break}
     case 'adv':advance(+d.v);toast('השעון קודם ב-'+d.v+' דקות');break;
     case 'decline':{const o=pendingOffers()[0];if(!o){toast('אין הצעה פעילה');return}S.cur=o.custId;S.mode='customer';say(o.custId,'me','לא מתאים');respondOffer(o.id,o.custId,false);break}
-    case 'reset':S=seed();S.demoOpen=true;toast('הנתונים אופסו');break;
+    case 'reset':S=seed();S.demoOpen=true;toast('הנתונים אופסו');if(DB.cust){addMe();dbSync().then(()=>{save();render()}).catch(()=>{})}break;
   }
   save();render();
 });
 document.addEventListener('submit',e=>{
+  if(e.target.id==='pform'){e.preventDefault();
+    const name=$('#p-name').value.trim(),phone=$('#p-phone').value.trim(),er=$('#p-err');
+    const bad=(t,id)=>{er.textContent=t;er.hidden=false;const f=$('#'+id);f.setAttribute('aria-invalid','true');f.focus()};
+    if(!name)return bad('צריך לכתוב שם.','p-name');
+    if(!/^0\d{8,9}$/.test(phone.replace(/[-\s]/g,'')))return bad('מספר הטלפון לא תקין. למשל 050-555-0199.','p-phone');
+    const btn=e.target.querySelector('button[type=submit]');btn.disabled=true;btn.textContent='רגע…';
+    api('/customers',{method:'POST',body:{full_name:name,phone}})
+      .then(rows=>{DB.cust=rows[0];DB.needPhone=false;addMe();return dbSync()})
+      .then(()=>{save();render();$('#main').focus();toast('הפרטים נשמרו')})
+      .catch(err=>{btn.disabled=false;btn.textContent='שמירה והמשך';
+        if(DB.cust){save();render();return}
+        bad(err.code==='23505'?'מספר הטלפון הזה כבר רשום בחשבון אחר.':'לא הצלחנו לשמור. נסי שוב.','p-phone')});
+    return}
   if(e.target.id==='aform'){e.preventDefault();if(AUTH.busy)return;
     const up=AUTH.tab==='up',nm=$('#a-name'),email=$('#a-email').value.trim(),pw=$('#a-pw').value,name=nm?nm.value.trim():'';
     const showErr=(t,id)=>{const b=$('#a-err');b.textContent=t;b.hidden=false;if(id){const f=$('#'+id);f.setAttribute('aria-invalid','true');f.focus()}};
@@ -916,7 +1026,7 @@ document.addEventListener('submit',e=>{
     if(pw.length<8)return showErr('הסיסמה קצרה מדי (לפחות 8 תווים).','a-pw');
     const btn=e.target.querySelector('button[type=submit]');AUTH.busy=true;btn.disabled=true;btn.textContent='רגע…';
     authReq(up?'/sign-up/email':'/sign-in/email',up?{name,email,password:pw}:{email,password:pw})
-      .then(j=>{AUTH.user=j.user;AUTH.err='';AUTH.busy=false;render();$('#main').focus();toast(up?'החשבון נוצר, ברוכה הבאה!':'התחברת בהצלחה')})
+      .then(j=>{AUTH.user=j.user;AUTH.err='';AUTH.busy=false;render();$('#main').focus();dbStart();toast(up?'החשבון נוצר, ברוכה הבאה!':'התחברת בהצלחה')})
       .catch(err=>{AUTH.busy=false;btn.disabled=false;btn.textContent=up?'יצירת חשבון':'התחברות';
         showErr(AUTH_ERR[err.code]||'לא הצלחנו להתחבר לשרת. נסי שוב.',err.code==='INVALID_EMAIL_OR_PASSWORD'?'a-pw':null)});
     return}
@@ -942,7 +1052,7 @@ function updateClocks(){
   const c=$('#clk');if(c)c.textContent=clockLabel();
   document.querySelectorAll('[data-exp]').forEach(n=>{n.textContent=cd(+n.dataset.exp-vnow())});
 }
-setInterval(()=>{if(!AUTH.user)return;if(tickExpiry()){save();render()}else updateClocks()},1000);
+setInterval(()=>{if(!AUTH.user||DB.needPhone)return;if(tickExpiry()){save();render()}else updateClocks()},1000);
 
 /* ---------- accessibility menu (outside #app, so it survives re-renders) ---------- */
 const A11Y_KEY='tor-hacham-a11y';
