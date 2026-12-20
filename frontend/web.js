@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 const PAGE = fileURLToPath(new URL('./index.html', import.meta.url));
 
 /* headers that belong to one connection and must not be passed on */
-const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer']);
+const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'content-length']);
+/* the backend accepts JSON bodies of up to 10,000 bytes */
+const MAX_BODY = 16_384;
+class TooLarge extends Error {}
 const pass = headers => Object.fromEntries(Object.entries(headers).filter(([k]) => !HOP.has(k.toLowerCase())));
 
 export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs = 15_000 }) {
@@ -47,12 +50,29 @@ export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs 
     res.end(html.replace(mark, mark + flag).replaceAll('<script>', `<script nonce="${nonce}">`));
   }
 
+  /* The whole body is read first and sent on with its exact length. Passing a stream on as it arrives could let
+     a body of a GET carry a second, hidden request to the backend (request smuggling) */
+  async function body(req) {
+    const parts = [];
+    let size = 0;
+    for await (const p of req) {
+      size += p.length;
+      if (size > MAX_BODY) throw new TooLarge();
+      parts.push(p);
+    }
+    return Buffer.concat(parts);
+  }
+
   /* the visitor's Host and Origin go on unchanged: the backend checks them itself */
-  function proxy(req, res, path) {
+  async function proxy(req, res, path) {
+    const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] || 0) > 0;
+    if (hasBody && (req.method === 'GET' || req.method === 'HEAD')) return json(res, 400, { error: 'invalid request' });
+    let data;
+    try { data = await body(req); } catch (e) { if (e instanceof TooLarge) return json(res, 413, { error: 'body too large' }); throw e; }
     const q = http.request({
       protocol: backend.protocol, hostname: backend.hostname.replace(/^\[|\]$/g, ''), port: backend.port,
       method: req.method, path, timeout: timeoutMs,
-      headers: { ...pass(req.headers), 'x-real-ip': client(req) },
+      headers: { ...pass(req.headers), 'content-length': data.length, 'x-real-ip': client(req) },
     }, r => {
       res.writeHead(r.statusCode, pass(r.headers));
       r.pipe(res);
@@ -62,7 +82,7 @@ export function createFrontend({ backendUrl, origin, origins, hosted, timeoutMs 
       console.error('השרת האחורי לא ענה:', e.code || '', e.message);
       if (!res.headersSent) json(res, 503, { error: 'unavailable' }); else res.destroy();
     });
-    req.pipe(q);
+    q.end(data);
   }
 
   async function handle(req, res) {

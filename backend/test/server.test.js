@@ -293,6 +293,14 @@ describe('server', () => {
       assert.equal(r.status, 200); assert.ok(r.cookie.startsWith('tor_owner='));
       assert.ok((await app.call('/')).text.includes('window.TOR_API=true</script>'));
     });
+    test('a body hidden in a GET never reaches the backend as a second request (request smuggling)', async () => {
+      const inner = `GET /api/admin/calendar HTTP/1.1\r\nHost: ${new URL(app.origin).host}\r\n\r\n`;
+      const chunked = inner.length.toString(16) + '\r\n' + inner + '\r\n0\r\n\r\n';
+      const r = await app.call('/api/hours', { method: 'GET', raw: chunked, headers: { 'Transfer-Encoding': 'chunked' } });
+      assert.equal(r.status, 400);
+      const big = await app.call('/api/bookings', { raw: JSON.stringify({ x: 'a'.repeat(20_000) }) });
+      assert.equal(big.status, 413);
+    });
     test('without a backend the page is a browser-only demo', async () => {
       const f = await startApp({ db, backend: false });
       try {
