@@ -1,0 +1,12 @@
+{
+  "name": "tor-hacham",
+  "private": true,
+  "description": "Entry point for hosting: the server is in server/ and serves tor-hacham/index.html",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "build": "npm ci --omit=dev --prefix server",
+    "start": "node server/server.js"
+  }
+}

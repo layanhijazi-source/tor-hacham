@@ -2,16 +2,22 @@
   "name": "tor-hacham-server",
   "version": "0.1.0",
   "private": true,
-  "description": "Local demo server for Tor Hacham: serves the app and saves bookings in Neon",
+  "description": "Demo server for Tor Hacham: serves the app and saves bookings in Neon",
   "type": "module",
   "engines": {
     "node": ">=20.12"
   },
   "scripts": {
     "start": "node server.js",
-    "create-user": "node create-user.js"
+    "create-user": "node create-user.js",
+    "test": "node --test test/server.test.js",
+    "test:e2e": "node --test test/e2e.test.js"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "playwright-core": "^1.66.1"
   }
 }
