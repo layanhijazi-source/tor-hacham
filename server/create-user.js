@@ -1,10 +1,12 @@
-/* Creates a Neon Auth account with a password on the dev branch. It gets no permissions:
+/* Creates a Neon Auth account with a password on the configured branch. It gets no permissions:
    the owner role is given afterwards in the Neon console ("Make admin"). Run: npm run create-user */
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
-import { AUTH_URL, PORT, assertDevBranch } from './config.js';
+import { loadConfig, connect, assertBranch } from './config.js';
 
-await assertDevBranch();
+const { dbUrl, branch, authUrl, origin } = loadConfig();
+try { await assertBranch(connect(dbUrl), branch); }
+catch (e) { console.error(e.message); process.exit(1); }
 let hidden = false;
 const output = new Writable({ write(chunk, enc, done) { if (!hidden) process.stdout.write(chunk, enc); done(); } });
 const rl = createInterface({ input: process.stdin, output, terminal: true });
@@ -13,7 +15,7 @@ const ask = (q, secret) => new Promise(resolve => {
   hidden = !!secret;
 });
 
-console.log('חשבון חדש בענף dev. הסיסמה לא מוצגת בזמן ההקלדה.');
+console.log(`חשבון חדש בענף ${branch}. הסיסמה לא מוצגת בזמן ההקלדה.`);
 const name = (await ask('Name: ')).trim();
 const email = (await ask('Email: ')).trim();
 const password = await ask('Password (8+): ', true);
@@ -23,9 +25,9 @@ rl.close();
 if (!name || !email || password.length < 8) { console.error('צריך שם, אימייל וסיסמה של 8 תווים לפחות.'); process.exit(1); }
 if (password !== again) { console.error('הסיסמאות לא זהות. החשבון לא נוצר.'); process.exit(1); }
 
-const r = await fetch(AUTH_URL + '/sign-up/email', {
+const r = await fetch(authUrl + '/sign-up/email', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${PORT}` },
+  headers: { 'Content-Type': 'application/json', Origin: origin },
   body: JSON.stringify({ name, email, password }),
   signal: AbortSignal.timeout(15000),
 });

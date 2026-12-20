@@ -547,15 +547,38 @@ async function apiDays(cid,sid,from,days){
 async function apiBook(cid,sid,date,m){
   const again=[{l:'לנסות שוב',a:'ok|'+sid+'|'+date+'|'+m},{l:'שעה אחרת',a:'day|'+sid+'|'+date}];
   const r=await callApi('/api/bookings',{customer:cid,service:sid,date,start:m});
+  if(r.status===409&&r.data.error==='limit'){say(cid,'bot','יש לך כבר הרבה תורים עתידיים, ולכן התור לא נקבע. אפשר לבטל תור קיים ואז לנסות שוב.',[{l:'ביטול תור',a:'cancel'},{l:'תפריט',a:'menu'}]);return}
   if(r.status===409){say(cid,'bot','המועד כבר נתפס, ולכן התור לא נקבע. נבחר שעה אחרת?',[{l:'שעות פנויות',a:'day|'+sid+'|'+date}]);return}
+  if(r.status===429){say(cid,'bot','נשלחו יותר מדי בקשות, ולכן התור לא נקבע. אפשר לנסות שוב בעוד דקה.',again);return}
   if((r.status!==200&&r.status!==201)||!r.data.id){
     say(cid,'bot','לא קיבלתי אישור שהתור נשמר, ולכן הוא עדיין לא מאושר. אפשר לנסות שוב.',again);logEv('השמירה במסד הנתונים נכשלה, לא נשלח אישור');return}
-  const b=S.bookings.find(x=>x.dbId===r.data.id)||addBooking(cid,sid,date,m,'chat');b.dbId=r.data.id;
+  const b=S.bookings.find(x=>x.dbId===r.data.id)||addBooking(cid,sid,date,m,'chat');b.dbId=r.data.id;if(r.data.key)b.dbKey=r.data.key;
   logEv(cust(cid).name+' קבעה '+svc(sid).name+' '+dayLabel(date)+' '+fmt(m)+' (נשמר במסד, מספר '+b.dbId+')');
   say(cid,'bot','התור נקבע ✅\n'+svc(sid).name+' · '+dayLabel(date)+' · '+fmt(m)+'\n'+svc(sid).price+' ₪. נשמח לראות אותך!\nמספר התור: '+b.dbId,[copyBtn(b)].concat(menuBtns()));
 }
-/* a local change that the server does not know about yet is never presented as if it reached the database */
-const dbNote=b=>API&&b&&b.dbId?'\nשימי לב: בשלב הזה הביטול נשמר רק בדפדפן, ותור '+b.dbId+' עדיין קיים במסד הנתונים.':'';
+/* cancels in the database with the key received when the booking was made. -> HTTP status, or -1 when this browser has no key */
+async function dbCancel(b){
+  if(!b.dbKey)return -1;
+  const r=await callApi('/api/bookings/cancel',{id:b.dbId,key:b.dbKey});
+  if(r.status===200&&b.status==='confirmed'){b.status='cancelled';b.cancelledAt=vnow();
+    logEv(cust(b.custId).name+': '+svc(b.svc).name+' '+dayLabel(b.date)+' '+fmt(b.start)+' בוטל (במסד, מספר '+b.dbId+')')}
+  return r.status;
+}
+/* the client is told that it was cancelled only after the server answered. As when the owner cancels, no waitlist offer
+   is sent: the waitlist is still kept in the browser, so an accepted offer would not be saved in the database */
+async function apiCancel(cid,b){
+  const st=await dbCancel(b);
+  if(st===200){say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸',menuBtns());return}
+  if(st===-1||st===403){handover(cid,'ביטול תור מספר '+b.dbId);return}
+  if(st===409){handover(cid,'ביטול אחרי תחילת התור ('+svc(b.svc).name+' '+fmt(b.start)+')');return}
+  say(cid,'bot',st===429?'נשלחו יותר מדי בקשות, ולכן התור עדיין קיים. אפשר לנסות שוב בעוד דקה.':'לא קיבלתי אישור שהביטול נשמר, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]);
+}
+/* before an account is deleted. -> false when a cancellation was not confirmed, and then nothing is deleted */
+async function apiCancelAll(cid){
+  for(const b of S.bookings.filter(b=>b.custId===cid&&b.dbKey&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow())){
+    const st=await dbCancel(b);if(st!==200&&st!==409&&st!==404)return false}
+  return true;
+}
 function apiDown(cid,a){say(cid,'bot','לא הצלחתי לבדוק את הזמינות בגלל תקלה. אפשר לנסות שוב.',[{l:'לנסות שוב',a},{l:'תפריט',a:'menu'}])}
 
 /* ---------- owner sign-in and management through the server (only when API is on) ----------
@@ -568,7 +591,9 @@ function ownerRefused(r){
   if(r.status===401){dropOwner('ההתחברות הסתיימה. יש להיכנס שוב.');return true}
   if(r.status===403){dropOwner('לחשבון הזה אין הרשאת ניהול.');return true}
   return false}
-async function loadHours(){const r=await callApi('/api/hours');if(r.status===200&&r.data.hours){S.hours=r.data.hours;save();render()}}
+/* the sign-in form is on screen: an answer or timer in the background must not redraw it and erase what was typed */
+const signingIn=()=>API&&owner.state==='out'&&!!$('#lform');
+async function loadHours(){const r=await callApi('/api/hours');if(r.status===200&&r.data.hours){S.hours=r.data.hours;save();if(!signingIn())render()}}
 async function loadCal(){
   if(owner.state!=='in')return;
   if(S.adminDay<nowKey())S.adminDay=nowKey();
@@ -578,7 +603,9 @@ async function loadCal(){
   if(!calErr){cal=r.data;[...cal.bookings,...cal.blocks].forEach(x=>{x.id=String(x.id)});S.hours=cal.hours}
 }
 async function loadOwner(){
-  const r=await callApi('/api/auth/session');
+  const asked=owner,r=await callApi('/api/auth/session');
+  if(owner!==asked)return;                               /* signed in or out while waiting: this answer is old */
+  if(r.status===200&&!r.data.owner&&signingIn())return;
   if(r.status!==200)owner={state:'error',who:null,msg:''};
   else if(!r.data.owner)dropOwner(owner.msg);
   else{owner={state:'in',who:r.data.owner,msg:''};await loadCal()}
@@ -682,7 +709,8 @@ async function run(cid,a,label,mid){
     case 'cxok':{const b=S.bookings.find(x=>x.id===p[1]);
       if(b&&b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)<=vnow()){handover(cid,'ביטול אחרי תחילת התור ('+svc(b.svc).name+' '+fmt(b.start)+')');break}
       if(b&&b.custId===cid&&b.status==='confirmed'&&!commit()){say(cid,'bot','לא הצלחתי לשמור את הביטול בגלל תקלה, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]);break}
-      if(cancelBooking(p[1],cid))say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸'+dbNote(b),menuBtns());else say(cid,'bot','לא ניתן לבטל את התור הזה.',menuBtns());break}
+      if(API&&b&&b.dbId&&b.custId===cid&&b.status==='confirmed'){save();render();await apiCancel(cid,b);break}
+      if(cancelBooking(p[1],cid))say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸',menuBtns());else say(cid,'bot','לא ניתן לבטל את התור הזה.',menuBtns());break}
     case 'wl':{const act=S.waitlist.filter(w=>w.custId===cid&&(w.status==='waiting'||w.status==='offered'));
       say(cid,'bot','לאיזה טיפול להצטרף לרשימת ההמתנה?'+(act.length?'\nאפשר גם לצאת מרשימה שאת כבר בה:':''),svcBtns('wls|').concat(act.map(w=>({l:'יציאה: '+wlDesc(w),a:'wlx|'+w.id}))));break}
     case 'wls':{const sid=p[1];say(cid,'bot','באיזה יום?',openDays(5).map(d=>({l:dayLabel(d).replace('יום ','').replace(/^(היום|מחר), /,''),a:'wld|'+sid+'|'+d})).concat([{l:'כל יום',a:'wld|'+sid+'|any'}]));break}
@@ -705,8 +733,9 @@ async function run(cid,a,label,mid){
       if(o)fillSlot(o.date,o.start);break}
     case 'priv':say(cid,'bot','פרטיות בסביבת ההדגמה:\n• את רואה ופועלת רק בתורים וברשימת ההמתנה שלך.\n• נשמרים: שם, טלפון, תורים, רשימת המתנה ותוכן השיחה, רק לצורך ניהול התורים.\n• לא נאסף מידע רפואי. שאלות רפואיות מועברות לבעלת המכון.\n• '+(API?'תורים שנקבעים בשיחה נשמרים גם במסד הנתונים של ההדגמה, עם השם והטלפון הפיקטיביים. שאר הנתונים נשמרים רק בדפדפן הזה.':'הנתונים נשמרים רק בדפדפן הזה.'),[{l:'מחיקת החשבון שלי',a:'del'},{l:'יציאה מרשימת המתנה',a:'wl'},{l:'תפריט',a:'menu'}]);break;
     case 'del':{const nb=S.bookings.filter(b=>b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow()).length,nw=S.waitlist.filter(w=>w.custId===cid&&(w.status==='waiting'||w.status==='offered')).length;
-      say(cid,'bot','מחיקת חשבון ההדגמה תבטל '+nb+' תורים עתידיים, תוציא אותך מ-'+nw+' רישומים ברשימת ההמתנה ותמחק את השיחה ואת ההיסטוריה שלך. אי אפשר לשחזר זאת.'+(API?' בשלב הזה המחיקה היא רק בדפדפן, ותורים שנשמרו במסד הנתונים יישארו שם.':'')+' למחוק?',[{l:'כן, למחוק הכול',a:'delok'},{l:'לא',a:'menu'}]);break}
-    case 'delok':deleteAccount(cid);break;
+      say(cid,'bot','מחיקת חשבון ההדגמה תבטל '+nb+' תורים עתידיים, תוציא אותך מ-'+nw+' רישומים ברשימת ההמתנה ותמחק את השיחה ואת ההיסטוריה שלך. אי אפשר לשחזר זאת.'+(API?' תורים עתידיים שקבעת בדפדפן הזה יבוטלו גם במסד הנתונים, אבל רשומות התורים, השם והטלפון הפיקטיביים יישארו שם.':'')+' למחוק?',[{l:'כן, למחוק הכול',a:'delok'},{l:'לא',a:'menu'}]);break}
+    case 'delok':if(API){save();render();if(!await apiCancelAll(cid)){say(cid,'bot','לא קיבלתי אישור שכל התורים בוטלו, ולכן החשבון לא נמחק. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'delok'},{l:'תפריט',a:'menu'}]);break}}
+      deleteAccount(cid);break;
     case 'oa':respondOffer(p[1],cid,true);break;
     case 'od':respondOffer(p[1],cid,false);break;
     case 'human':handover(cid,'בקשה לשיחה אישית');break;
@@ -1003,7 +1032,7 @@ function updateClocks(){
   const c=$('#clk');if(c)c.textContent=clockLabel();
   document.querySelectorAll('[data-exp]').forEach(n=>{n.textContent=cd(+n.dataset.exp-vnow())});
 }
-setInterval(()=>{if(tickExpiry()){save();render()}else updateClocks()},1000);
+setInterval(()=>{if(tickExpiry()){save();if(!signingIn())render()}else updateClocks()},1000);
 
 /* ---------- accessibility menu (outside #app, so it survives re-renders) ---------- */
 const A11Y_KEY='tor-hacham-a11y';

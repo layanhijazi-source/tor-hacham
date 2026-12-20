@@ -5,9 +5,6 @@ const COOKIE = 'tor_owner';
 const UPSTREAM = '__Secure-neon-auth.session_token';
 const TOKEN = /^[\w.%+/=~-]{16,600}$/;
 
-const cookie = (value, extra = '') => `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/api${extra}`;
-const CLEAR = cookie('', '; Max-Age=0');
-
 function readToken(req) {
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
@@ -19,7 +16,11 @@ function readToken(req) {
   return null;
 }
 
-export function createAuth({ authUrl, origin, db, fetch = globalThis.fetch }) {
+/* `secure` is on when the server is hosted: the cookie is then sent over https only */
+export function createAuth({ authUrl, origin, db, attempts, secure = false, fetch = globalThis.fetch }) {
+  const cookie = (value, extra = '') => `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/api${secure ? '; Secure' : ''}${extra}`;
+  const CLEAR = cookie('', '; Max-Age=0');
+
   const call = (path, { token, body } = {}) => fetch(authUrl + path, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -51,30 +52,26 @@ export function createAuth({ authUrl, origin, db, fetch = globalThis.fetch }) {
 
   const signOut = token => call('/sign-out', { token, body: {} });
 
-  /* slows down password guessing: after 5 failures in a row, sign-in is closed for a minute */
-  let failures = 0, lockedUntil = 0;
-
   return {
-    async signIn({ email, password }) {
+    /* Slows down password guessing. Attempts are counted per address (`client`), so one visitor cannot lock the owner out,
+       and before the password is checked, so sending many at once does not help. Only an owner's sign-in clears the count */
+    async signIn({ email, password }, client) {
       if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password
           || email.length > 256 || password.length > 256) return { status: 400, error: 'missing' };
-      if (Date.now() < lockedUntil) return { status: 429, error: 'too_many' };
+      if (!attempts.take(client)) return { status: 429, error: 'too_many' };
       const r = await call('/sign-in/email', { body: { email: email.trim(), password } });
       if (r.status === 429) return { status: 429, error: 'too_many' };
-      if (r.status === 400 || r.status === 401 || r.status === 403) {
-        if (++failures >= 5) { failures = 0; lockedUntil = Date.now() + 60_000; }
-        return { status: 401, error: 'bad_credentials' };
-      }
+      if (r.status === 400 || r.status === 401 || r.status === 403) return { status: 401, error: 'bad_credentials' };
       if (!r.ok) throw new Error('auth service answered ' + r.status);
       const set = r.headers.getSetCookie().find(c => c.startsWith(UPSTREAM + '='));
       const token = set && set.slice(UPSTREAM.length + 1).split(';')[0];
       if (!token || !TOKEN.test(token)) throw new Error('auth service returned no session');
-      failures = 0;
       const who = await ownerOf(token);
       if (who.status !== 200) {
         await signOut(token).catch(() => {});
         return { status: 403, error: 'not_owner' };
       }
+      attempts.reset(client);
       return { status: 200, owner: who.owner, cookie: cookie(token) };
     },
 
