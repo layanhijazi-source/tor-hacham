@@ -101,6 +101,15 @@ main:focus{outline:none}
 .li{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .li:last-child{border:0}
 .note{font-size:12.5px;color:var(--muted)}
+/* sign-in / sign-up screen (Neon Auth) */
+.auth{max-width:440px;margin:28px auto 0}
+.auth h1{font-size:28px;margin-bottom:6px}
+.auth .seg{margin:14px 0 16px;width:max-content}
+.auth label{display:block;font-weight:500;margin:12px 0 4px}
+.auth input{width:100%;padding:10px 14px;border:1px solid var(--field-line);border-radius:12px;background:var(--white)}
+.auth .btn.pri{width:100%;margin-top:18px}
+.auth .err{background:var(--white);border:1px solid var(--burg);color:var(--burg-d);border-radius:12px;padding:8px 12px;margin-top:12px}
+.who-in{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 
 /* admin */
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0}
@@ -313,6 +322,25 @@ const svc=id=>SERVICES.find(s=>s.id===id);
 const cust=id=>CUSTOMERS.find(c=>c.id===id);
 const first=n=>n.split(' ')[0];
 const cd=ms=>{ms=Math.max(0,ms);const s=Math.floor(ms/1000);return pad(Math.floor(s/60))+':'+pad(s%60)};
+
+/* ---------- sign-in (Neon Auth, project "my tor", branch dev) ----------
+   Users and sessions live in Neon (neon_auth.user / neon_auth.session). The session is an HttpOnly cookie
+   that Neon sets, so fetch() always sends credentials. The demo data itself still lives in localStorage. */
+const AUTH_URL='https://ep-quiet-queen-bh4kl0da.neonauth.c-10.eu-central-1.aws.neon.tech/neondb/auth';
+const AUTH={user:null,ready:false,tab:'in',busy:false,err:''};
+const AUTH_ERR={INVALID_EMAIL_OR_PASSWORD:'האימייל או הסיסמה שגויים.',USER_ALREADY_EXISTS:'כבר קיים חשבון עם האימייל הזה. אפשר להתחבר.',
+  USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL:'כבר קיים חשבון עם האימייל הזה. אפשר להתחבר.',PASSWORD_TOO_SHORT:'הסיסמה קצרה מדי (לפחות 8 תווים).',
+  PASSWORD_TOO_LONG:'הסיסמה ארוכה מדי.',INVALID_EMAIL:'כתובת האימייל לא תקינה.'};
+async function authReq(path,body){
+  const r=await fetch(AUTH_URL+path,body?{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{credentials:'include'});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){const e=new Error((j&&j.message)||'auth error');e.code=j&&j.code;throw e}
+  return j;
+}
+async function loadSession(){
+  try{const j=await authReq('/get-session');AUTH.user=j&&j.user||null}catch(e){AUTH.user=null}
+  AUTH.ready=true;render();
+}
 
 /* ---------- state ---------- */
 let S=load()||seed();
@@ -649,6 +677,7 @@ function srBadge(n,what){return `<span class="badge" aria-hidden="true">${n}</sp
 
 function render(){
   const app=$('#app');
+  if(!AUTH.user){app.innerHTML=authView();return}
   const keepScroll=window.scrollY;
   const fk=focusKey(document.activeElement);
   const h1={customer:'שיחת לקוחה',admin:'ניהול המכון'}[S.mode];
@@ -660,13 +689,35 @@ function render(){
         <button data-do="mode" data-v="customer" aria-pressed="${S.mode==='customer'}">${I18N[LANG].chat}</button>
         <button data-do="mode" data-v="about" aria-pressed="${S.mode==='about'}">על המכון</button>
         <button data-do="mode" data-v="admin" aria-pressed="${S.mode==='admin'}">${I18N[LANG].admin}${S.handovers.some(h=>h.status==='open')?' '+srBadge(S.handovers.filter(h=>h.status==='open').length,'פניות פתוחות'):''}</button>
-      </div></header>
+      </div>
+      <div class="who-in"><span>מחוברת: <b>${esc(AUTH.user.name||AUTH.user.email)}</b></span><button class="btn ghost sm" data-do="signout">התנתקות</button></div></header>
     <div class="banner"><span><b>סביבת הדגמה.</b> כל השמות והנתונים פיקטיביים. אין חיבור אמיתי ל-WhatsApp, לתשלום או להודעות.</span><span class="clock">שעון הדגמה: <span id="clk">${clockLabel()}</span></span></div>
     <main id="main" tabindex="-1">${h1?`<h1 class="sr-only">${h1}</h1>`:''}${S.mode==='customer'?customerView():S.mode==='about'?aboutView():adminView()}</main></div>${dock()}`;
   const ms=$('.msgs');if(ms)ms.scrollTop=ms.scrollHeight;
   window.scrollTo(0,keepScroll);
   restoreFocus(fk);announceNew();
   ui.animFrom=S.seq;ui.flash=null;
+}
+function authView(){
+  const up=AUTH.tab==='up';
+  const brand=`<header class="top"><div class="brand"><div><b>${I18N[LANG].brand}</b><small>${I18N[LANG].tagline}</small></div></div></header>`;
+  if(!AUTH.ready)return `<div class="wrap">${brand}<main id="main" tabindex="-1"><p class="muted" role="status">טוען…</p></main></div>`;
+  return `<div class="wrap">${brand}
+  <div class="banner"><span><b>סביבת הדגמה.</b> המשתמשות נשמרות במסד הנתונים Neon. אין להשתמש בסיסמה אמיתית שלך משירות אחר.</span></div>
+  <main id="main" tabindex="-1"><section class="auth card" aria-labelledby="auth-h">
+    <h1 id="auth-h">${up?'הרשמה':'התחברות'}</h1>
+    <p class="muted" style="margin:0">${up?'יוצרים חשבון עם אימייל וסיסמה.':'מתחברים עם האימייל והסיסמה שנרשמת איתם.'}</p>
+    <div class="seg" role="group" aria-label="סוג פעולה">
+      <button type="button" data-do="authtab" data-v="in" aria-pressed="${!up}">התחברות</button>
+      <button type="button" data-do="authtab" data-v="up" aria-pressed="${up}">הרשמה</button></div>
+    <form id="aform" novalidate>
+      ${up?'<label for="a-name">שם</label><input id="a-name" autocomplete="name" required>':''}
+      <label for="a-email">אימייל</label><input id="a-email" type="email" autocomplete="email" dir="ltr" required>
+      <label for="a-pw">סיסמה</label><input id="a-pw" type="password" autocomplete="${up?'new-password':'current-password'}" dir="ltr" minlength="8" required aria-describedby="a-pw-h">
+      <div class="note" id="a-pw-h">לפחות 8 תווים.</div>
+      <div class="err" id="a-err" role="alert" ${AUTH.err?'':'hidden'}>${esc(AUTH.err)}</div>
+      <button class="btn pri" type="submit" ${AUTH.busy?'disabled':''}>${AUTH.busy?'רגע…':up?'יצירת חשבון':'התחברות'}</button>
+    </form></section></main></div>`;
 }
 function customerView(){
   const th=S.chats[S.cur]||[];
@@ -832,6 +883,8 @@ document.addEventListener('click',e=>{
   const d=el.dataset;
   switch(d.do){
     case 'mode':S.mode=d.v;break;
+    case 'authtab':AUTH.tab=d.v;AUTH.err='';render();{const f=$('#a-name')||$('#a-email');if(f)f.focus()}return;
+    case 'signout':authReq('/sign-out',{}).catch(()=>{}).finally(()=>{AUTH.user=null;AUTH.tab='in';render();toast('התנתקת')});return;
     case 'cust':S.cur=d.id;break;
     case 'bookfrom':S.mode='customer';run(S.cur,'svc|'+d.v,svc(d.v).name);return;
     case 'tab':S.tab=d.v;break;
@@ -854,6 +907,19 @@ document.addEventListener('click',e=>{
   save();render();
 });
 document.addEventListener('submit',e=>{
+  if(e.target.id==='aform'){e.preventDefault();if(AUTH.busy)return;
+    const up=AUTH.tab==='up',nm=$('#a-name'),email=$('#a-email').value.trim(),pw=$('#a-pw').value,name=nm?nm.value.trim():'';
+    const showErr=(t,id)=>{const b=$('#a-err');b.textContent=t;b.hidden=false;if(id){const f=$('#'+id);f.setAttribute('aria-invalid','true');f.focus()}};
+    for(const f of e.target.querySelectorAll('[aria-invalid]'))f.removeAttribute('aria-invalid');
+    if(up&&!name)return showErr('צריך לכתוב שם.','a-name');
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return showErr('כתובת האימייל לא תקינה.','a-email');
+    if(pw.length<8)return showErr('הסיסמה קצרה מדי (לפחות 8 תווים).','a-pw');
+    const btn=e.target.querySelector('button[type=submit]');AUTH.busy=true;btn.disabled=true;btn.textContent='רגע…';
+    authReq(up?'/sign-up/email':'/sign-in/email',up?{name,email,password:pw}:{email,password:pw})
+      .then(j=>{AUTH.user=j.user;AUTH.err='';AUTH.busy=false;render();$('#main').focus();toast(up?'החשבון נוצר, ברוכה הבאה!':'התחברת בהצלחה')})
+      .catch(err=>{AUTH.busy=false;btn.disabled=false;btn.textContent=up?'יצירת חשבון':'התחברות';
+        showErr(AUTH_ERR[err.code]||'לא הצלחנו להתחבר לשרת. נסי שוב.',err.code==='INVALID_EMAIL_OR_PASSWORD'?'a-pw':null)});
+    return}
   if(e.target.id==='cform'){e.preventDefault();const i=$('#cin');const t=i.value.trim();if(!t)return;text(S.cur,t);save();render();const n=$('#cin');if(n)n.focus()}
   if(e.target.id==='bform'){e.preventDefault();
     const date=$('#bd').value,s=+$('#bs').value,en=+$('#be').value,reason=$('#br').value.trim();
@@ -876,7 +942,7 @@ function updateClocks(){
   const c=$('#clk');if(c)c.textContent=clockLabel();
   document.querySelectorAll('[data-exp]').forEach(n=>{n.textContent=cd(+n.dataset.exp-vnow())});
 }
-setInterval(()=>{if(tickExpiry()){save();render()}else updateClocks()},1000);
+setInterval(()=>{if(!AUTH.user)return;if(tickExpiry()){save();render()}else updateClocks()},1000);
 
 /* ---------- accessibility menu (outside #app, so it survives re-renders) ---------- */
 const A11Y_KEY='tor-hacham-a11y';
@@ -920,5 +986,6 @@ document.addEventListener('keydown',e=>{
 });
 applyA11y();
 render();
+loadSession();
 })();
 </script>
