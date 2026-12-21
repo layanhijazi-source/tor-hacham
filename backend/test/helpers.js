@@ -53,7 +53,7 @@ export const HOSTED = 'https://demo.example.test';
 /* starts both services on free ports of this computer, as on Railway: the visitor reaches only the frontend,
    which serves the page and passes /api/* to the backend. `hosted` behaves as on Railway, for the address HOSTED.
    `backend: false` starts the frontend alone, as a browser-only demo */
-export async function startApp({ db, hosted = false, limits, port = 0, backend = true }) {
+export async function startApp({ db, hosted = false, limits, port = 0, backend = true, accessCode = null }) {
   const neon = fakeNeonAuth();
   const listen = async (s, p = 0) => { await new Promise(r => s.listen(p, '127.0.0.1', r)); return s.address().port; };
   const server = http.createServer(), back = http.createServer();
@@ -65,14 +65,18 @@ export async function startApp({ db, hosted = false, limits, port = 0, backend =
     db, hosted, origin, origins,
     authUrl: 'https://auth.example.test/neondb/auth', secret: randomBytes(32).toString('hex'), limits, fetch: neon.fetch,
   }));
-  server.on('request', createFrontend({ backendUrl: backend ? `http://127.0.0.1:${backAt}` : null, hosted, origin, origins }));
+  /* a hosted site always has a code. `call` enters it once, unless the test gave its own code and checks it itself */
+  const code = accessCode || (hosted ? randomBytes(12).toString('hex') : null);
+  server.on('request', createFrontend({ backendUrl: backend ? `http://127.0.0.1:${backAt}` : null, hosted, origin, origins, accessCode: code }));
+  let pass = '';
 
   /* plain http.request, because fetch does not allow choosing the Host header */
   const call = (path, { body, headers = {}, method, raw } = {}) => new Promise((resolve, reject) => {
     const data = raw ?? (body === undefined ? undefined : JSON.stringify(body));
     const q = http.request({
       host: '127.0.0.1', port: at, path, method: method || (data === undefined ? 'GET' : 'POST'),
-      headers: { Host: new URL(origin).host, ...(data !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+      headers: { Host: new URL(origin).host, ...(data !== undefined && { 'Content-Type': 'application/json' }), ...headers,
+        ...(pass && { Cookie: [pass, headers.Cookie].filter(Boolean).join('; ') }) },
     }, s => {
       let text = '';
       s.setEncoding('utf8'); s.on('data', c => { text += c; });
@@ -81,6 +85,7 @@ export async function startApp({ db, hosted = false, limits, port = 0, backend =
     q.on('error', reject);
     q.end(data);
   });
+  if (code && !accessCode) pass = (await call('/access', { raw: 'code=' + code })).headers['set-cookie'][0].split(';')[0];
   const stop = s => new Promise(r => { if (!s.listening) return r(); s.close(r); s.closeAllConnections(); });
   return { call, origin, port: at, neon, closeBackend: () => stop(back), close: () => Promise.all([stop(server), stop(back)]) };
 }

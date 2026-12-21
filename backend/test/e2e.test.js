@@ -174,6 +174,25 @@ describe('with the server', () => {
   });
 });
 
+test('access code: asked first, works by keyboard, then the customer books; a lost cookie asks again', async () => {
+  const db = await createDb(), app = await startApp({ db, accessCode: 'demo code 123' });
+  try {
+    await open(app.origin);
+    assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+    await page.setViewportSize({ width: 375, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits a phone');
+    await page.keyboard.type('wrong code'); await page.keyboard.press('Enter');
+    await page.getByRole('alert').waitFor();
+    await page.getByLabel('קוד גישה').fill('demo code 123'); await page.keyboard.press('Enter');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('.msgs').waitFor();
+    await bookInChat('brows');
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM public.appointments WHERE status = 'confirmed'")).rows[0].n, 1);
+    await context.clearCookies(); await quick('book'); await opt('svc|brows').click();
+    await page.getByLabel('קוד גישה').waitFor();
+  } finally { await app.close(); await db.close(); }
+});
+
 describe('without a server (regression)', () => {
   let server, requests;
   beforeEach(async () => {
@@ -185,6 +204,23 @@ describe('without a server (regression)', () => {
   });
   afterEach(async () => { server.closeAllConnections(); server.close(); assert.ok(!requests.some(u => u.startsWith('/api')), 'no server requests'); });
   const cust = id => page.locator(`[data-do="cust"][data-id="${id}"]`).click();
+
+  test('the floating buttons never cover the chat, on a laptop, a tablet and a phone', async () => {
+    for (const [width, height] of [[1024, 768], [768, 1024], [375, 812], [1280, 600]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => { dispatchEvent(new Event('resize')); const f = document.querySelector('#cin'); f.blur(); f.focus(); });
+      const hidden = await page.evaluate(() => {
+        const box = e => e.getBoundingClientRect(), hits = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const floats = [...document.querySelectorAll('.fab, .a11y-fab')].map(box);
+        return [...document.querySelectorAll('.quick .opt, #cin, .phone form button')]
+          .filter(e => { const b = box(e); return b.bottom > 0 && b.top < innerHeight && floats.some(f => hits(b, f)); })
+          .map(e => e.textContent || e.id);
+      });
+      assert.deepEqual(hidden, [], `${width}x${height}`);
+    }
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await quick('book'); await opt('svc|brows').waitFor();
+  });
 
   test('booking and cancelling in the chat', async () => {
     await bookInChat('brows');

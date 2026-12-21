@@ -62,7 +62,7 @@ python3 -m http.server 8000
 
 ### אירוח ב-Railway
 בכל סביבה (`production`, `dev`) יש שני שירותים: `frontend` (Root Directory: `frontend`) ו-`backend` (Root Directory: `backend`). לכל תיקייה `railway.json` משלה. רק ל-frontend יש כתובת ציבורית; ה-backend זמין רק ברשת הפרטית של Railway.
-- **frontend** – Variables: `BACKEND_URL` = `http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:${{backend.PORT}}`.
+- **frontend** – Variables: `BACKEND_URL` = `http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:${{backend.PORT}}`, ו-`ACCESS_CODE` (קוד הגישה לאתר, 8 תווים לפחות; בלעדיו השירות לא עולה).
 - **backend** – Variables: `PORT`, `PUBLIC_URL` (הכתובת הציבורית של frontend), `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` (ענף ה-Neon של הסביבה) ו-`APP_SECRET` (32 תווים לפחות). לא לכתוב אותם בקבצים.
 - את הכתובת הציבורית של frontend מוסיפים ל-Trusted domains ב-Neon Auth.
 

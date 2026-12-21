@@ -17,7 +17,8 @@
   --r:18px; --shadow:0 10px 30px -14px rgba(63,15,29,.35);
 }
 *{box-sizing:border-box}
-html{color-scheme:light}
+/* scrolling to a focused field stops above the floating buttons at the bottom */
+html{color-scheme:light;scroll-padding-bottom:88px}
 body{background:var(--cream);color:var(--ink);font-family:var(--font-b);font-size:15px;line-height:1.55;direction:rtl;
   padding-block:0 96px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -534,7 +535,10 @@ async function callApi(path,body){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),10000);
   try{
     const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:c.signal}:{signal:c.signal});
-    const d=await r.json();return {status:r.status,data:d};
+    const d=await r.json();
+    /* the access code expired or was changed: the reloaded page asks for it */
+    if(r.status===401&&d.error==='access')location.reload();
+    return {status:r.status,data:d};
   }catch(e){return {status:0,data:{}}}finally{clearTimeout(t)}
 }
 /* free in the database and also in this browser, where cancellations, waitlist and blocks are still kept */
@@ -809,6 +813,7 @@ function render(){
       </div></header>
     <div class="banner"><span><b>סביבת הדגמה.</b> כל השמות והנתונים פיקטיביים. אין חיבור אמיתי ל-WhatsApp, לתשלום או להודעות.</span><span class="clock">שעון הדגמה: <span id="clk">${clockLabel()}</span></span></div>
     <main id="main" tabindex="-1">${h1?`<h1 class="sr-only">${h1}</h1>`:''}${S.mode==='customer'?customerView():S.mode==='about'?aboutView():API?ownerView():adminView()}</main></div>${dock()}`;
+  fitPhone();
   const ms=$('.msgs');if(ms)ms.scrollTop=ms.scrollHeight;
   window.scrollTo(0,keepScroll);
   restoreFocus(fk);announceNew();
@@ -965,6 +970,24 @@ const STEPS=[
  {t:'הלקוחה הבאה בתור מאשרת את המועד',run(){const o=pendingOffers()[0];if(!o){toast('אין הצעה פעילה');return false}
    S.cur=o.custId;S.mode='customer';say(o.custId,'me','מאשרת');respondOffer(o.id,o.custId,true);return true}},
  {t:'היומן מתעדכן',run(){const o=S.offers.find(x=>x.status==='accepted');S.mode='admin';S.tab='day';if(o)S.adminDay=o.date;return true}}];
+/* the chat ends above the floating "מצב הצגה" and "נגישות" buttons, so they never cover the quick buttons or
+   the message field. Measured after each render, because the space above the chat changes with the screen */
+const FLOAT_SPACE=88;
+function fitPhone(){
+  const p=$('.phone');if(!p)return;
+  p.style.height='';p.style.minHeight='';
+  const box=p.getBoundingClientRect(),css=parseFloat(getComputedStyle(p).height)||box.height,zoom=box.height/css||1;
+  const room=innerHeight-(box.top+window.scrollY)-FLOAT_SPACE;
+  const h=Math.max(400,Math.min(720,room));
+  p.style.minHeight='0';p.style.height=(h/zoom)+'px';
+}
+/* a focused control is never left under the floating buttons (keyboard users and phones too) */
+document.addEventListener('focusin',e=>{
+  const el=e.target;if(!el.getBoundingClientRect||el.closest('.dock,.a11y-fab,#a11y-dlg'))return;
+  if(el.getBoundingClientRect().bottom>innerHeight-FLOAT_SPACE)el.scrollIntoView({block:'nearest'});
+});
+addEventListener('resize',()=>{const ms=$('.msgs'),end=ms&&ms.scrollHeight-ms.scrollTop-ms.clientHeight<4;fitPhone();if(end)ms.scrollTop=ms.scrollHeight});
+
 function dock(){
   const steps=STEPS.map((s,i)=>`<div class="step ${S.demo>i?'done':''}"><span class="n">${S.demo>i?'✓':i+1}</span><span>${s.t}</span>${S.demo===i?`<button class="btn sm" data-do="step" data-v="${i}">בצעי</button>`:''}</div>`).join('');
   return `<div class="dock">${S.demoOpen?`<div class="panel"><h3>מצב הצגה</h3><p class="note" style="color:#E7CFCB;margin:4px 0 8px">${API?'שלבי ההצגה פועלים רק בגרסה בלי שרת. האיפוס כאן מנקה את הדפדפן הזה ולא את מסד הנתונים.':'כל שלב מפעיל את הלוגיקה האמיתית של האפליקציה.'}</p>${API?'':steps}
@@ -1045,6 +1068,7 @@ function applyA11y(){
   document.querySelectorAll('[data-a11y-size]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.a11ySize===A11Y.size)));
   document.querySelectorAll('[data-a11y-flag]').forEach(b=>b.setAttribute('aria-pressed',String(!!A11Y[b.dataset.a11yFlag])));
   try{localStorage.setItem(A11Y_KEY,JSON.stringify(A11Y))}catch(e){}
+  fitPhone();
 }
 const dlg=$('#a11y-dlg'),openBtn=$('#a11y-open');
 function showPart(stmt){$('#a11y-menu').hidden=stmt;$('#a11y-stmt').hidden=!stmt;
