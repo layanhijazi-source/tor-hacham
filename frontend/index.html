@@ -314,6 +314,10 @@ const cust=id=>CUSTOMERS.find(c=>c.id===id);
 const first=n=>n.split(' ')[0];
 const cd=ms=>{ms=Math.max(0,ms);const s=Math.floor(ms/1000);return pad(Math.floor(s/60))+':'+pad(s%60)};
 
+/* true only when the page is served by server/server.js: bookings are then saved in the database.
+   Opened any other way, the app stays a browser-only demo */
+const API=window.TOR_API===true;
+
 /* ---------- state ---------- */
 let S=load()||seed();
 let ui={confirm:null,flash:null,animFrom:0};
@@ -405,7 +409,7 @@ function cancelBooking(bid,by){
   if(by!=='owner'&&b.custId!==by)return false;       /* a client can only touch her own booking */
   if(by!=='owner'&&startMs(b.date,b.start)<=vnow())return false;   /* after the start a person decides */
   b.status='cancelled';b.cancelledAt=vnow();
-  logEv(cust(b.custId).name+': '+svc(b.svc).name+' '+dayLabel(b.date)+' '+fmt(b.start)+' בוטל'+(by==='owner'?' בידי בעלת המכון':''));
+  logEv(cust(b.custId).name+': '+svc(b.svc).name+' '+dayLabel(b.date)+' '+fmt(b.start)+' בוטל'+(by==='owner'?' בידי בעלת המכון':'')+(API&&b.dbId?' (רק בדפדפן, עדיין לא במסד)':''));
   if(by==='owner')say(b.custId,'bot','התור שלך ל'+svc(b.svc).name+' '+bDay(b.date)+' בשעה '+fmt(b.start)+' בוטל על ידי המכון. אפשר לקבוע מועד חדש.',menuBtns());
   fillSlot(b.date,b.start);
   return true;
@@ -524,7 +528,142 @@ function deleteAccount(cid){
   logEv('נתוני החשבון של '+cust(cid).name+' נמחקו לבקשתה');
 }
 function hoursText(){return 'שעות הפעילות:\n'+[0,1,2,3,4,5,6].map(i=>{const h=S.hours[i];return 'יום '+DAYS[i]+': '+(h?fmt(h[0])+'–'+fmt(h[1]):'סגור')}).join('\n')}
-function run(cid,a,label,mid){
+/* ---------- booking through the server (only when API is on) ---------- */
+/* status 0 = no answer (server down, network error or timeout) */
+async function callApi(path,body){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),10000);
+  try{
+    const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:c.signal}:{signal:c.signal});
+    const d=await r.json();return {status:r.status,data:d};
+  }catch(e){return {status:0,data:{}}}finally{clearTimeout(t)}
+}
+/* free in the database and also in this browser, where cancellations, waitlist and blocks are still kept */
+async function apiDays(cid,sid,from,days){
+  const r=await callApi('/api/slots?service='+encodeURIComponent(sid)+'&from='+from+'&days='+days);
+  if(r.status!==200||!Array.isArray(r.data.days))return null;
+  return r.data.days.map(d=>({date:d.date,slots:d.slots.filter(m=>isFree(d.date,m,sid)&&!custConflict(cid,d.date,m,sid))})).filter(d=>d.slots.length);
+}
+/* the booking is confirmed to the client only after the server answered that it was saved */
+async function apiBook(cid,sid,date,m){
+  const again=[{l:'לנסות שוב',a:'ok|'+sid+'|'+date+'|'+m},{l:'שעה אחרת',a:'day|'+sid+'|'+date}];
+  const r=await callApi('/api/bookings',{customer:cid,service:sid,date,start:m});
+  if(r.status===409&&r.data.error==='limit'){say(cid,'bot','יש לך כבר הרבה תורים עתידיים, ולכן התור לא נקבע. אפשר לבטל תור קיים ואז לנסות שוב.',[{l:'ביטול תור',a:'cancel'},{l:'תפריט',a:'menu'}]);return}
+  if(r.status===409){say(cid,'bot','המועד כבר נתפס, ולכן התור לא נקבע. נבחר שעה אחרת?',[{l:'שעות פנויות',a:'day|'+sid+'|'+date}]);return}
+  if(r.status===429){say(cid,'bot','נשלחו יותר מדי בקשות, ולכן התור לא נקבע. אפשר לנסות שוב בעוד דקה.',again);return}
+  if((r.status!==200&&r.status!==201)||!r.data.id){
+    say(cid,'bot','לא קיבלתי אישור שהתור נשמר, ולכן הוא עדיין לא מאושר. אפשר לנסות שוב.',again);logEv('השמירה במסד הנתונים נכשלה, לא נשלח אישור');return}
+  const b=S.bookings.find(x=>x.dbId===r.data.id)||addBooking(cid,sid,date,m,'chat');b.dbId=r.data.id;if(r.data.key)b.dbKey=r.data.key;
+  logEv(cust(cid).name+' קבעה '+svc(sid).name+' '+dayLabel(date)+' '+fmt(m)+' (נשמר במסד, מספר '+b.dbId+')');
+  say(cid,'bot','התור נקבע ✅\n'+svc(sid).name+' · '+dayLabel(date)+' · '+fmt(m)+'\n'+svc(sid).price+' ₪. נשמח לראות אותך!\nמספר התור: '+b.dbId,[copyBtn(b)].concat(menuBtns()));
+}
+/* cancels in the database with the key received when the booking was made. -> HTTP status, or -1 when this browser has no key */
+async function dbCancel(b){
+  if(!b.dbKey)return -1;
+  const r=await callApi('/api/bookings/cancel',{id:b.dbId,key:b.dbKey});
+  if(r.status===200&&b.status==='confirmed'){b.status='cancelled';b.cancelledAt=vnow();
+    logEv(cust(b.custId).name+': '+svc(b.svc).name+' '+dayLabel(b.date)+' '+fmt(b.start)+' בוטל (במסד, מספר '+b.dbId+')')}
+  return r.status;
+}
+/* the client is told that it was cancelled only after the server answered. As when the owner cancels, no waitlist offer
+   is sent: the waitlist is still kept in the browser, so an accepted offer would not be saved in the database */
+async function apiCancel(cid,b){
+  const st=await dbCancel(b);
+  if(st===200){say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸',menuBtns());return}
+  if(st===-1||st===403){handover(cid,'ביטול תור מספר '+b.dbId);return}
+  if(st===409){handover(cid,'ביטול אחרי תחילת התור ('+svc(b.svc).name+' '+fmt(b.start)+')');return}
+  say(cid,'bot',st===429?'נשלחו יותר מדי בקשות, ולכן התור עדיין קיים. אפשר לנסות שוב בעוד דקה.':'לא קיבלתי אישור שהביטול נשמר, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]);
+}
+/* before an account is deleted. -> false when a cancellation was not confirmed, and then nothing is deleted */
+async function apiCancelAll(cid){
+  for(const b of S.bookings.filter(b=>b.custId===cid&&b.dbKey&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow())){
+    const st=await dbCancel(b);if(st!==200&&st!==409&&st!==404)return false}
+  return true;
+}
+function apiDown(cid,a){say(cid,'bot','לא הצלחתי לבדוק את הזמינות בגלל תקלה. אפשר לנסות שוב.',[{l:'לנסות שוב',a},{l:'תפריט',a:'menu'}])}
+
+/* ---------- owner sign-in and management through the server (only when API is on) ----------
+   Hiding the screen here is only for convenience. The protection is in server.js: every /api/admin/ request
+   is refused unless Neon Auth confirms the session and the account has the admin role. */
+let owner={state:'unknown',who:null,msg:''},cal=null,calErr=false;
+function dropOwner(msg){owner={state:'out',who:null,msg:msg||''};cal=null;calErr=false;ui.confirm=null}
+/* true when the server no longer accepts this session; the management data is then removed from the page */
+function ownerRefused(r){
+  if(r.status===401){dropOwner('ההתחברות הסתיימה. יש להיכנס שוב.');return true}
+  if(r.status===403){dropOwner('לחשבון הזה אין הרשאת ניהול.');return true}
+  return false}
+/* the sign-in form is on screen: an answer or timer in the background must not redraw it and erase what was typed */
+const signingIn=()=>API&&owner.state==='out'&&!!$('#lform');
+async function loadHours(){const r=await callApi('/api/hours');if(r.status===200&&r.data.hours){S.hours=r.data.hours;save();if(!signingIn())render()}}
+async function loadCal(){
+  if(owner.state!=='in')return;
+  if(S.adminDay<nowKey())S.adminDay=nowKey();
+  const r=await callApi('/api/admin/calendar?from='+nowKey()+'&days=31');
+  if(owner.state!=='in'||ownerRefused(r))return;        /* signed out while waiting for the answer */
+  calErr=r.status!==200;
+  if(!calErr){cal=r.data;[...cal.bookings,...cal.blocks].forEach(x=>{x.id=String(x.id)});S.hours=cal.hours}
+}
+async function loadOwner(){
+  const asked=owner,r=await callApi('/api/auth/session');
+  if(owner!==asked)return;                               /* signed in or out while waiting: this answer is old */
+  if(r.status===200&&!r.data.owner&&signingIn())return;
+  if(r.status!==200)owner={state:'error',who:null,msg:''};
+  else if(!r.data.owner)dropOwner(owner.msg);
+  else{owner={state:'in',who:r.data.owner,msg:''};await loadCal()}
+  save();render();
+}
+async function ownerSignIn(form){
+  const err=$('#lform-err'),b=form.querySelector('button'),pw=$('#lpass');
+  err.hidden=true;b.disabled=true;b.textContent='בודקת…';
+  const r=await callApi('/api/auth/sign-in',{email:$('#lemail').value,password:pw.value});
+  if(r.status===200&&r.data.owner){
+    owner={state:'in',who:r.data.owner,msg:''};await loadCal();save();render();$('#main').focus();toast('נכנסת לניהול המכון');return}
+  b.disabled=false;b.textContent='כניסה';pw.value='';
+  err.textContent={400:'יש למלא אימייל וסיסמה.',401:'האימייל או הסיסמה אינם נכונים.',403:'החשבון קיים, אבל אין לו הרשאת ניהול.',429:'יותר מדי ניסיונות. אפשר לנסות שוב בעוד דקה.'}[r.status]||'הכניסה לא הושלמה בגלל תקלה. אפשר לנסות שוב.';
+  err.hidden=false;(r.status===401?pw:$('#lemail')).focus();
+}
+async function ownerSignOut(){
+  const r=await callApi('/api/auth/sign-out',{});
+  if(r.status!==200){toast('היציאה לא הושלמה כי השרת לא ענה. כדאי לנסות שוב');return}
+  dropOwner(r.data.ended?'יצאת מניהול המכון.':'יצאת בדפדפן הזה, אבל לא התקבל אישור ש-Neon סגר את ההתחברות.');save();render();
+}
+/* one management action: the page changes only after the server answered that it was saved */
+async function ownerDo(path,body,okMsg){
+  const r=await callApi('/api/admin/'+path,body);
+  if(!ownerRefused(r)){
+    if(r.status===200){if(okMsg)toast(okMsg)}
+    else if(r.status!==409)toast(r.status===404?'הפריט כבר לא קיים':'הפעולה לא נשמרה בגלל תקלה. אפשר לנסות שוב');
+    await loadCal()}
+  return r.status;
+}
+async function ownerCancel(id){
+  if(await ownerDo('cancel',{id:+id},'התור בוטל והמועד פנוי שוב')===200){
+    const b=S.bookings.find(x=>x.dbId===+id&&x.status==='confirmed');   /* the copy in this browser's chat */
+    if(b){b.status='cancelled';b.cancelledAt=vnow();
+      say(b.custId,'bot','התור שלך ל'+svc(b.svc).name+' '+bDay(b.date)+' בשעה '+fmt(b.start)+' בוטל על ידי המכון. אפשר לקבוע מועד חדש.',menuBtns())}}
+  save();render();
+}
+/* what the day view shows: the database when the server is on, this browser's demo data otherwise */
+function dayItems(k){
+  if(!API)return busy(k);
+  return cal.bookings.filter(b=>b.date===k&&svc(b.svc)).map(b=>({s:b.start,e:b.start+svc(b.svc).dur+BUF,k:'b',ref:b}))
+    .concat(cal.blocks.filter(b=>b.date===k).map(b=>({s:b.start,e:b.end,k:'x',ref:b}))).sort((a,b)=>a.s-b.s);
+}
+function ownerView(){
+  if(owner.state==='unknown')return '<section class="card" style="margin-top:18px"><p class="muted" role="status">בודקת הרשאה…</p></section>';
+  if(owner.state==='error')return '<section class="card" style="margin-top:18px"><p role="alert">לא הצלחתי לבדוק את ההתחברות, כי השרת לא ענה.</p><button class="btn pri" data-do="oretry">לנסות שוב</button></section>';
+  if(owner.state==='out')return `<section class="card" style="max-width:460px;margin:24px auto"><h2 style="margin-bottom:6px">כניסה לבעלת המכון</h2>
+    <p class="note" style="margin-top:0">המסך הזה פתוח רק לחשבון מנהלת מורשה. לקוחות קובעות תור בלי להתחבר.</p>
+    ${owner.msg?`<p role="status"><b>${esc(owner.msg)}</b></p>`:''}
+    <form class="form" id="lform"><div style="grid-column:1/-1"><label for="lemail">אימייל</label><input id="lemail" type="email" dir="ltr" autocomplete="username" required></div>
+    <div style="grid-column:1/-1"><label for="lpass">סיסמה</label><input id="lpass" type="password" dir="ltr" autocomplete="current-password" required></div>
+    <p id="lform-err" class="ferr" role="alert" hidden></p>
+    <button class="btn pri" type="submit">כניסה</button></form></section>`;
+  const bar=`<div class="pill-row" style="margin-top:18px;align-items:center"><span>מחוברת: <b>${esc(owner.who.name||owner.who.email)}</b> <span class="note" dir="ltr">${esc(owner.who.email)}</span></span><button class="btn ghost sm" data-do="osignout">יציאה</button></div>`;
+  if(!cal||calErr)return bar+'<section class="card" style="margin-top:12px"><p role="alert">לא הצלחתי לטעון את היומן ממסד הנתונים.</p><button class="btn pri" data-do="oretry">לנסות שוב</button></section>';
+  return bar+adminView();
+}
+
+async function run(cid,a,label,mid){
   if(cid!==S.cur){toast('אי אפשר לפעול בשם לקוחה אחרת');return}
   const src=(S.chats[cid]||[]).find(m=>m.id===mid);if(src)src.used=true;
   if(label)say(cid,'me',label);
@@ -535,10 +674,14 @@ function run(cid,a,label,mid){
     case 'menu':say(cid,'bot','במה אפשר לעזור?',menuBtns());break;
     case 'info':say(cid,'bot',SERVICES.map(s=>'• '+s.name+': '+s.dur+' דקות, '+s.price+' ₪').join('\n')+'\nבין טיפולים יש '+BUF+' דקות התארגנות.\n\n'+hoursText(),[{l:'קביעת תור',a:'book'},{l:'תפריט',a:'menu'}]);break;
     case 'book':say(cid,'bot','איזה טיפול תרצי לקבוע?',svcBtns('svc|'));break;
-    case 'svc':{const sid=p[1];const days=openDays(10).filter(d=>freeSlots(d,sid).length).slice(0,5);
+    case 'svc':{const sid=p[1];let days;
+      if(API){save();render();const r=await apiDays(cid,sid,nowKey(),21);if(!r){apiDown(cid,a);break}days=r.map(d=>d.date).slice(0,5)}
+      else days=openDays(10).filter(d=>freeSlots(d,sid).length).slice(0,5);
       if(!days.length){say(cid,'bot','אין כרגע מועדים פנויים ל'+svc(sid).name+'. אפשר להצטרף לרשימת המתנה ונעדכן אותך כשיתפנה מועד.',[{l:'הצטרפות לרשימת המתנה',a:'wls|'+sid},{l:'תפריט',a:'menu'}]);break}
       say(cid,'bot','ל'+svc(sid).name+' ('+svc(sid).dur+' דק׳, '+svc(sid).price+' ₪) יש מועדים בימים האלה. איזה יום מתאים?',dayBtns(sid,days).concat([{l:'רשימת המתנה',a:'wls|'+sid}]));break}
-    case 'day':{const sid=p[1],date=p[2];const sl=freeSlots(date,sid).slice(0,9);
+    case 'day':{const sid=p[1],date=p[2];let sl;
+      if(API){save();render();const r=await apiDays(cid,sid,date,1);if(!r){apiDown(cid,a);break}sl=(r[0]?r[0].slots:[]).slice(0,9)}
+      else sl=freeSlots(date,sid).slice(0,9);
       if(!sl.length){say(cid,'bot','הימים התמלאו בינתיים. אפשר להצטרף לרשימת המתנה.',[{l:'הצטרפות לרשימת המתנה',a:'wld|'+sid+'|'+date},{l:'יום אחר',a:'svc|'+sid}]);break}
       say(cid,'bot','שעות פנויות '+bDay(date)+':',sl.map(m=>({l:fmt(m),a:'slot|'+sid+'|'+date+'|'+m})).concat([{l:'יום אחר',a:'svc|'+sid}]));break}
     case 'slot':{const sid=p[1],date=p[2],m=+p[3];
@@ -546,6 +689,7 @@ function run(cid,a,label,mid){
     case 'ok':{const sid=p[1],date=p[2],m=+p[3];
       if(!isFree(date,m,sid)||custConflict(cid,date,m,sid)){say(cid,'bot','המועד כבר נתפס או חופף לתור אחר שלך. נבחר שעה אחרת?',[{l:'שעות פנויות',a:'day|'+sid+'|'+date}]);break}
       if(!commit()){say(cid,'bot','לא הצלחתי לשמור את התור בגלל תקלה, ולכן הוא לא נקבע. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'ok|'+sid+'|'+date+'|'+m},{l:'שעה אחרת',a:'day|'+sid+'|'+date}]);break}
+      if(API){save();render();await apiBook(cid,sid,date,m);break}
       const b=addBooking(cid,sid,date,m,'chat');logEv(cust(cid).name+' קבעה '+svc(sid).name+' '+dayLabel(date)+' '+fmt(m));
       say(cid,'bot','התור נקבע ✅\n'+svc(sid).name+' · '+dayLabel(date)+' · '+fmt(m)+'\n'+svc(sid).price+' ₪. נשמח לראות אותך!',[copyBtn(b)].concat(menuBtns()));break}
     case 'mine':{const bs=S.bookings.filter(b=>b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow()).sort((a,b)=>startMs(a.date,a.start)-startMs(b.date,b.start));
@@ -565,6 +709,7 @@ function run(cid,a,label,mid){
     case 'cxok':{const b=S.bookings.find(x=>x.id===p[1]);
       if(b&&b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)<=vnow()){handover(cid,'ביטול אחרי תחילת התור ('+svc(b.svc).name+' '+fmt(b.start)+')');break}
       if(b&&b.custId===cid&&b.status==='confirmed'&&!commit()){say(cid,'bot','לא הצלחתי לשמור את הביטול בגלל תקלה, ולכן התור עדיין קיים. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'cxok|'+b.id},{l:'תפריט',a:'menu'}]);break}
+      if(API&&b&&b.dbId&&b.custId===cid&&b.status==='confirmed'){save();render();await apiCancel(cid,b);break}
       if(cancelBooking(p[1],cid))say(cid,'bot','התור בוטל. תודה שעדכנת אותנו 🌸',menuBtns());else say(cid,'bot','לא ניתן לבטל את התור הזה.',menuBtns());break}
     case 'wl':{const act=S.waitlist.filter(w=>w.custId===cid&&(w.status==='waiting'||w.status==='offered'));
       say(cid,'bot','לאיזה טיפול להצטרף לרשימת ההמתנה?'+(act.length?'\nאפשר גם לצאת מרשימה שאת כבר בה:':''),svcBtns('wls|').concat(act.map(w=>({l:'יציאה: '+wlDesc(w),a:'wlx|'+w.id}))));break}
@@ -586,10 +731,11 @@ function run(cid,a,label,mid){
       if(o){o.status='declined';o.resolved=vnow();closeOfferMsgs(o)}
       say(cid,'bot','יצאת מרשימת ההמתנה ל'+wlDesc(w)+'. לא אשלח לך עוד הצעות עבור הרישום הזה.',menuBtns());
       if(o)fillSlot(o.date,o.start);break}
-    case 'priv':say(cid,'bot','פרטיות בסביבת ההדגמה:\n• את רואה ופועלת רק בתורים וברשימת ההמתנה שלך.\n• נשמרים: שם, טלפון, תורים, רשימת המתנה ותוכן השיחה, רק לצורך ניהול התורים.\n• לא נאסף מידע רפואי. שאלות רפואיות מועברות לבעלת המכון.\n• הנתונים נשמרים רק בדפדפן הזה.',[{l:'מחיקת החשבון שלי',a:'del'},{l:'יציאה מרשימת המתנה',a:'wl'},{l:'תפריט',a:'menu'}]);break;
+    case 'priv':say(cid,'bot','פרטיות בסביבת ההדגמה:\n• את רואה ופועלת רק בתורים וברשימת ההמתנה שלך.\n• נשמרים: שם, טלפון, תורים, רשימת המתנה ותוכן השיחה, רק לצורך ניהול התורים.\n• לא נאסף מידע רפואי. שאלות רפואיות מועברות לבעלת המכון.\n• '+(API?'תורים שנקבעים בשיחה נשמרים גם במסד הנתונים של ההדגמה, עם השם והטלפון הפיקטיביים. שאר הנתונים נשמרים רק בדפדפן הזה.':'הנתונים נשמרים רק בדפדפן הזה.'),[{l:'מחיקת החשבון שלי',a:'del'},{l:'יציאה מרשימת המתנה',a:'wl'},{l:'תפריט',a:'menu'}]);break;
     case 'del':{const nb=S.bookings.filter(b=>b.custId===cid&&b.status==='confirmed'&&startMs(b.date,b.start)>vnow()).length,nw=S.waitlist.filter(w=>w.custId===cid&&(w.status==='waiting'||w.status==='offered')).length;
-      say(cid,'bot','מחיקת חשבון ההדגמה תבטל '+nb+' תורים עתידיים, תוציא אותך מ-'+nw+' רישומים ברשימת ההמתנה ותמחק את השיחה ואת ההיסטוריה שלך. אי אפשר לשחזר זאת. למחוק?',[{l:'כן, למחוק הכול',a:'delok'},{l:'לא',a:'menu'}]);break}
-    case 'delok':deleteAccount(cid);break;
+      say(cid,'bot','מחיקת חשבון ההדגמה תבטל '+nb+' תורים עתידיים, תוציא אותך מ-'+nw+' רישומים ברשימת ההמתנה ותמחק את השיחה ואת ההיסטוריה שלך. אי אפשר לשחזר זאת.'+(API?' תורים עתידיים שקבעת בדפדפן הזה יבוטלו גם במסד הנתונים, אבל רשומות התורים, השם והטלפון הפיקטיביים יישארו שם.':'')+' למחוק?',[{l:'כן, למחוק הכול',a:'delok'},{l:'לא',a:'menu'}]);break}
+    case 'delok':if(API){save();render();if(!await apiCancelAll(cid)){say(cid,'bot','לא קיבלתי אישור שכל התורים בוטלו, ולכן החשבון לא נמחק. אפשר לנסות שוב.',[{l:'לנסות שוב',a:'delok'},{l:'תפריט',a:'menu'}]);break}}
+      deleteAccount(cid);break;
     case 'oa':respondOffer(p[1],cid,true);break;
     case 'od':respondOffer(p[1],cid,false);break;
     case 'human':handover(cid,'בקשה לשיחה אישית');break;
@@ -659,10 +805,10 @@ function render(){
       <div class="seg" role="group" aria-label="תצוגה">
         <button data-do="mode" data-v="customer" aria-pressed="${S.mode==='customer'}">${I18N[LANG].chat}</button>
         <button data-do="mode" data-v="about" aria-pressed="${S.mode==='about'}">על המכון</button>
-        <button data-do="mode" data-v="admin" aria-pressed="${S.mode==='admin'}">${I18N[LANG].admin}${S.handovers.some(h=>h.status==='open')?' '+srBadge(S.handovers.filter(h=>h.status==='open').length,'פניות פתוחות'):''}</button>
+        <button data-do="mode" data-v="admin" aria-pressed="${S.mode==='admin'}">${I18N[LANG].admin}${(!API||owner.state==='in')&&S.handovers.some(h=>h.status==='open')?' '+srBadge(S.handovers.filter(h=>h.status==='open').length,'פניות פתוחות'):''}</button>
       </div></header>
     <div class="banner"><span><b>סביבת הדגמה.</b> כל השמות והנתונים פיקטיביים. אין חיבור אמיתי ל-WhatsApp, לתשלום או להודעות.</span><span class="clock">שעון הדגמה: <span id="clk">${clockLabel()}</span></span></div>
-    <main id="main" tabindex="-1">${h1?`<h1 class="sr-only">${h1}</h1>`:''}${S.mode==='customer'?customerView():S.mode==='about'?aboutView():adminView()}</main></div>${dock()}`;
+    <main id="main" tabindex="-1">${h1?`<h1 class="sr-only">${h1}</h1>`:''}${S.mode==='customer'?customerView():S.mode==='about'?aboutView():API?ownerView():adminView()}</main></div>${dock()}`;
   const ms=$('.msgs');if(ms)ms.scrollTop=ms.scrollHeight;
   window.scrollTo(0,keepScroll);
   restoreFocus(fk);announceNew();
@@ -693,7 +839,7 @@ function customerView(){
        ${mine.length?mine.map(b=>`<div class="li"><div><b>${svc(b.svc).name}</b><div class="note">${dayLabel(b.date)} · ${fmt(b.start)}${b.source==='waitlist'?' · מרשימת המתנה':''}</div></div><span class="chip ok">${svc(b.svc).price} ₪</span></div>`).join(''):'<p class="muted">אין תורים קרובים.</p>'}
        ${wl.length?'<h3 style="font-size:16px;margin-top:14px">ברשימת המתנה</h3>'+wl.map(w=>`<div class="li"><span>${esc(wlDesc(w))}</span><span><span class="chip ${w.status==='offered'?'rose':'soft'}">${w.status==='offered'?offerChip(w):'ממתינה'}</span> <button class="btn ghost sm" data-do="act" data-a="wlx|${w.id}" data-l="יציאה מרשימת ההמתנה" data-m="0">יציאה</button></span></div>`).join(''):''}
      </div>
-     <div class="card plain"><h3 style="font-size:18px">פרטיות</h3><p class="note" style="margin:6px 0 0">כל לקוחה רואה ופועלת רק בחשבון שלה. בעלת המכון רואה את כולן בממשק הניהול. נשמרים שם, טלפון, תורים, רשימת המתנה ותוכן השיחה, רק בדפדפן הזה. לא נאסף מידע רפואי.</p>
+     <div class="card plain"><h3 style="font-size:18px">פרטיות</h3><p class="note" style="margin:6px 0 0">כל לקוחה רואה ופועלת רק בחשבון שלה. בעלת המכון רואה את כולן בממשק הניהול. נשמרים שם, טלפון, תורים, רשימת המתנה ותוכן השיחה, ${API?'בדפדפן הזה. תורים שנקבעים בשיחה נשמרים גם במסד הנתונים של ההדגמה':'רק בדפדפן הזה'}. לא נאסף מידע רפואי.</p>
        <button class="btn ghost sm" style="margin-top:10px" data-do="act" data-a="del" data-l="מחיקת החשבון שלי" data-m="0">מחיקת החשבון שלי</button></div>
    </aside></div>`;
 }
@@ -733,7 +879,7 @@ function adminView(){
   const tabs=[['day','יומן יומי'],['avail','זמינות'],['wl','רשימת המתנה'],['ho','פניות לטיפול אנושי'],['stats','מדדים']];
   const open=S.handovers.filter(h=>h.status==='open').length;
   const body={day:adminDayView,avail:availView,wl:wlView,ho:hoView,stats:statsView}[S.tab]();
-  return `<nav class="tabs" aria-label="ניהול">${tabs.map(t=>`<button data-do="tab" data-v="${t[0]}" aria-pressed="${S.tab===t[0]}">${t[1]}${t[0]==='ho'&&open?srBadge(open,'פתוחות'):''}${t[0]==='wl'&&pendingOffers().length?srBadge(pendingOffers().length,'הצעות פעילות'):''}</button>`).join('')}</nav>${body}`;
+  return `<nav class="tabs" aria-label="ניהול">${tabs.map(t=>`<button data-do="tab" data-v="${t[0]}" aria-pressed="${S.tab===t[0]}">${t[1]}${t[0]==='ho'&&open?srBadge(open,'פתוחות'):''}${t[0]==='wl'&&pendingOffers().length?srBadge(pendingOffers().length,'הצעות פעילות'):''}</button>`).join('')}</nav>${API?`<div class="sample" style="margin-bottom:12px">${['day','avail'].includes(S.tab)?'<b>נתונים ממסד הנתונים.</b> שינויים כאן נשמרים ב-Neon, בענף הפיתוח.':'<b>נתוני הדגמה מהדפדפן הזה בלבד.</b> החלק הזה עדיין לא מחובר למסד הנתונים.'}</div>`:''}${body}`;
 }
 function adminDayView(){
   const k=S.adminDay,days=openDays(14);if(!days.includes(k)&&S.hours[dof(k).getDay()])days.push(k);days.sort();
@@ -741,31 +887,31 @@ function adminDayView(){
   let list='',cur=h?h[0]:0;
   if(!h)list='<p class="muted">המכון סגור ביום הזה.</p>';
   else{
-    busy(k).forEach(x=>{
+    dayItems(k).forEach(x=>{
       if(x.s-cur>=20)list+=`<div class="gap"><span>פנוי</span><span>${fmt(cur)}–${fmt(x.s)}</span></div>`;
       cur=Math.max(cur,x.e);
       if(x.k==='b'){const b=x.ref,sv=svc(b.svc);
         list+=`<div class="slot${ui.flash===b.id?' flash':''}"><div class="t">${fmt(b.start)}<small>עד ${fmt(b.start+sv.dur)}</small></div>
-          <div><b>${esc(cust(b.custId).name)}</b> · ${sv.name}<div class="note">${sv.price} ₪ · +${BUF} דק׳ התארגנות${b.source==='waitlist'?' · נקבע מרשימת המתנה':''}</div></div>
+          <div><b>${esc(b.name||cust(b.custId).name)}</b> · ${sv.name}<div class="note">${sv.price} ₪ · +${BUF} דק׳ התארגנות${b.source==='waitlist'?' · נקבע מרשימת המתנה':''}</div></div>
           <div>${ui.confirm===b.id?`<button class="btn pri sm" data-do="ocx" data-id="${b.id}">כן, לבטל</button> <button class="btn ghost sm" data-do="ocxno">לא</button>`:`<span class="chip ok">מאושר</span> <button class="btn ghost sm" data-do="ocxask" data-id="${b.id}">ביטול</button>`}</div></div>`}
       else if(x.k==='o'){const o=x.ref;
         list+=`<div class="slot hold"><div class="t">${fmt(o.start)}<small>מוחזק</small></div><div><b>נשמר ל${esc(cust(o.custId).name)}</b> · ${svc(o.svc).name}<div class="note">חסום להזמנות אחרות עד אישור, דחייה או פקיעה</div></div><span class="chip rose"><b data-exp="${o.expiresAt}">${cd(o.expiresAt-vnow())}</b></span></div>`}
       else list+=`<div class="slot block"><div class="t">${fmt(x.s)}<small>עד ${fmt(x.e)}</small></div><div><b>${esc(x.ref.reason||'חסום')}</b></div><button class="btn ghost sm" data-do="unblock" data-id="${x.ref.id}">הסרה</button></div>`;
     });
     if(h[1]-cur>=20)list+=`<div class="gap"><span>פנוי</span><span>${fmt(cur)}–${fmt(h[1])}</span></div>`;
-    if(!busy(k).length)list=`<div class="gap"><span>אין תורים ביום הזה</span><span>${fmt(h[0])}–${fmt(h[1])}</span></div>`;
+    if(!dayItems(k).length)list=`<div class="gap"><span>אין תורים ביום הזה</span><span>${fmt(h[0])}–${fmt(h[1])}</span></div>`;
   }
   const log=S.log.slice(0,9).map(l=>`<div class="li"><span>${esc(l.text)}</span><span class="note">${fmt(Math.floor((l.t%864e5)/MIN)+0)==='NaN'?'':fmtTime(l.t)}</span></div>`).join('')||'<p class="muted">עדיין אין פעילות.</p>';
   return `<div class="grid two"><section class="card"><div class="dayhead"><h2>${dayLabel(k)}</h2>
      <button class="btn sec sm" data-do="day" data-v="${i-1}" ${i<=0?'disabled':''}>הקודם</button>
      <button class="btn sec sm" data-do="day" data-v="${i+1}" ${i>=days.length-1?'disabled':''}>הבא</button></div>${list}</section>
-   <aside class="card"><h3 style="margin-bottom:8px">פעילות אחרונה</h3>${log}</aside></div>`;
+   <aside class="card"><h3 style="margin-bottom:8px">${API?'פעילות בדפדפן הזה':'פעילות אחרונה'}</h3>${log}</aside></div>`;
 }
 function fmtTime(ms){const d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes())}
 function availView(){
   const rows=[0,1,2,3,4,5,6].map(i=>{const h=S.hours[i];return `<div style="display:contents"><b>יום ${DAYS[i]}</b><div class="r"><label class="note"><input type="checkbox" data-hr="${i}" data-f="open" ${h?'checked':''}> פתוח<span class="sr-only"> ביום ${DAYS[i]}</span></label>${h?`<input type="time" step="1800" value="${fmt(h[0])}" data-hr="${i}" data-f="from" aria-label="שעת פתיחה ביום ${DAYS[i]}"> עד <input type="time" step="1800" value="${fmt(h[1])}" data-hr="${i}" data-f="to" aria-label="שעת סגירה ביום ${DAYS[i]}">`:''}</div></div>`}).join('');
   const days=openDays(10);
-  const blocks=S.blocks.filter(b=>b.date>=nowKey()).sort((a,b)=>a.date<b.date?-1:1).map(b=>`<div class="li"><span><b>${esc(b.reason||'חסימה')}</b><div class="note">${dayLabel(b.date)} · ${fmt(b.start)}–${fmt(b.end)}</div></span><button class="btn ghost sm" data-do="unblock" data-id="${b.id}">הסרה</button></div>`).join('')||'<p class="muted">אין חסימות.</p>';
+  const blocks=(API?cal.blocks:S.blocks).filter(b=>b.date>=nowKey()).sort((a,b)=>a.date<b.date?-1:1).map(b=>`<div class="li"><span><b>${esc(b.reason||'חסימה')}</b><div class="note">${dayLabel(b.date)} · ${fmt(b.start)}–${fmt(b.end)}</div></span><button class="btn ghost sm" data-do="unblock" data-id="${b.id}">הסרה</button></div>`).join('')||'<p class="muted">אין חסימות.</p>';
   const tm=[];for(let m=540;m<=1140;m+=30)tm.push(m);
   return `<div class="grid two"><section class="card"><h2 style="margin-bottom:12px">שעות פעילות</h2><div class="hrs">${rows}</div>
      <p class="note" style="margin-top:12px">שינוי שעות משפיע מיד על הזמינות שהלקוחות רואות. תורים קיימים לא נמחקים.</p></section>
@@ -821,8 +967,8 @@ const STEPS=[
  {t:'היומן מתעדכן',run(){const o=S.offers.find(x=>x.status==='accepted');S.mode='admin';S.tab='day';if(o)S.adminDay=o.date;return true}}];
 function dock(){
   const steps=STEPS.map((s,i)=>`<div class="step ${S.demo>i?'done':''}"><span class="n">${S.demo>i?'✓':i+1}</span><span>${s.t}</span>${S.demo===i?`<button class="btn sm" data-do="step" data-v="${i}">בצעי</button>`:''}</div>`).join('');
-  return `<div class="dock">${S.demoOpen?`<div class="panel"><h3>מצב הצגה</h3><p class="note" style="color:#E7CFCB;margin:4px 0 8px">כל שלב מפעיל את הלוגיקה האמיתית של האפליקציה.</p>${steps}
-    <div class="row"><button class="btn sm" data-do="adv" data-v="15">+15 דק׳</button><button class="btn sm" data-do="adv" data-v="31">+31 דק׳</button><button class="btn sm" data-do="decline">דחיית ההצעה</button><button class="btn sm" data-do="failnext">${S.failNext?'כשל בשמירה: מוכן ✓':'כשל בשמירה הבאה'}</button><button class="btn sm" data-do="reset">איפוס נתונים</button></div></div>`:''}
+  return `<div class="dock">${S.demoOpen?`<div class="panel"><h3>מצב הצגה</h3><p class="note" style="color:#E7CFCB;margin:4px 0 8px">${API?'שלבי ההצגה פועלים רק בגרסה בלי שרת. האיפוס כאן מנקה את הדפדפן הזה ולא את מסד הנתונים.':'כל שלב מפעיל את הלוגיקה האמיתית של האפליקציה.'}</p>${API?'':steps}
+    <div class="row">${API?'':'<button class="btn sm" data-do="adv" data-v="15">+15 דק׳</button><button class="btn sm" data-do="adv" data-v="31">+31 דק׳</button><button class="btn sm" data-do="decline">דחיית ההצעה</button>'}<button class="btn sm" data-do="failnext">${S.failNext?'כשל בשמירה: מוכן ✓':'כשל בשמירה הבאה'}</button><button class="btn sm" data-do="reset">איפוס נתונים</button></div></div>`:''}
     <button class="fab" data-do="demo">${S.demoOpen?'סגירת מצב הצגה':'מצב הצגה'}</button></div>`;
 }
 
@@ -831,17 +977,19 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-do]');if(!el)return;
   const d=el.dataset;
   switch(d.do){
-    case 'mode':S.mode=d.v;break;
+    case 'mode':S.mode=d.v;if(API&&d.v==='admin')loadOwner();break;
+    case 'oretry':owner={state:'unknown',who:null,msg:''};loadOwner();break;
+    case 'osignout':ownerSignOut();return;
     case 'cust':S.cur=d.id;break;
     case 'bookfrom':S.mode='customer';run(S.cur,'svc|'+d.v,svc(d.v).name);return;
-    case 'tab':S.tab=d.v;break;
+    case 'tab':S.tab=d.v;if(API)loadCal().then(render);break;
     case 'act':if(d.a.startsWith('copy|')){copyBooking(d.a.slice(5));return}run(S.cur,d.a,d.l,+d.m);return;
-    case 'day':{const days=openDays(14);if(!days.includes(S.adminDay))days.push(S.adminDay);days.sort();const n=days[+d.v];if(n)S.adminDay=n;break}
+    case 'day':{const days=openDays(14);if(!days.includes(S.adminDay))days.push(S.adminDay);days.sort();const n=days[+d.v];if(n)S.adminDay=n;if(API)loadCal().then(render);break}
     case 'ocxask':ui.confirm=d.id;break;
     case 'ocxno':ui.confirm=null;break;
-    case 'ocx':ui.confirm=null;cancelBooking(d.id,'owner');toast('התור בוטל. מה קרה למועד מופיע ברשימת ההמתנה');break;
+    case 'ocx':ui.confirm=null;if(API){ownerCancel(d.id);return}cancelBooking(d.id,'owner');toast('התור בוטל. מה קרה למועד מופיע ברשימת ההמתנה');break;
     case 'failnext':S.failNext=!S.failNext;toast(S.failNext?'הפעולה הבאה שנשמרת תיכשל':'סימולציית הכשל בוטלה');break;
-    case 'unblock':S.blocks=S.blocks.filter(b=>b.id!==d.id);logEv('חסימה הוסרה');break;
+    case 'unblock':if(API){ownerDo('unblock',{id:+d.id},'החסימה הוסרה').then(render);return}S.blocks=S.blocks.filter(b=>b.id!==d.id);logEv('חסימה הוסרה');break;
     case 'resolve':{const h=S.handovers.find(x=>x.id===d.id);const ta=$('#hr-'+d.id);const t=ta&&ta.value.trim();
       if(!h)break;if(!t){toast('כתבי תשובה ללקוחה לפני הסימון');return}
       say(h.custId,'owner',t);say(h.custId,'sys','המענה האוטומטי חזר לפעול.');h.status='resolved';logEv('פנייה של '+cust(h.custId).name+' טופלה');break}
@@ -849,12 +997,13 @@ document.addEventListener('click',e=>{
     case 'step':{const i=+d.v;if(S.demo===i&&STEPS[i].run())S.demo=i+1;break}
     case 'adv':advance(+d.v);toast('השעון קודם ב-'+d.v+' דקות');break;
     case 'decline':{const o=pendingOffers()[0];if(!o){toast('אין הצעה פעילה');return}S.cur=o.custId;S.mode='customer';say(o.custId,'me','לא מתאים');respondOffer(o.id,o.custId,false);break}
-    case 'reset':S=seed();S.demoOpen=true;toast('הנתונים אופסו');break;
+    case 'reset':S=seed();S.demoOpen=true;toast('הנתונים אופסו');if(API)loadHours();break;
   }
   save();render();
 });
 document.addEventListener('submit',e=>{
   if(e.target.id==='cform'){e.preventDefault();const i=$('#cin');const t=i.value.trim();if(!t)return;text(S.cur,t);save();render();const n=$('#cin');if(n)n.focus()}
+  if(e.target.id==='lform'){e.preventDefault();ownerSignIn(e.target);return}
   if(e.target.id==='bform'){e.preventDefault();
     const date=$('#bd').value,s=+$('#bs').value,en=+$('#be').value,reason=$('#br').value.trim();
     // Show the error by the field, mark it invalid and move focus to it, instead of a toast that disappears
@@ -862,12 +1011,19 @@ document.addEventListener('submit',e=>{
     for(const f of e.target.querySelectorAll('[aria-invalid]')){f.removeAttribute('aria-invalid');f.removeAttribute('aria-describedby')}
     const bErr=(id,msg)=>{err.textContent=msg;err.hidden=false;const f=$('#'+id);f.setAttribute('aria-invalid','true');f.setAttribute('aria-describedby','bform-err');f.focus()};
     if(en<=s){bErr('be','שעת הסיום חייבת להיות אחרי שעת ההתחלה.');return}
+    if(API){ownerDo('block',{date,start:s,end:en,reason},'הזמן נחסם').then(st=>{if(st===409)bErr('bs','בזמן הזה יש תור. יש לבטל אותו קודם או לבחור זמן אחר.');else render()});return}
     if(busy(date).some(x=>s<x.e&&en>x.s)){bErr('bs','בזמן הזה יש תור או הצעה פעילה. בטלי אותם קודם או בחרי זמן אחר.');return}
     S.blocks.push({id:uid('x'),date,start:s,end:en,reason:reason||'חסימה'});logEv('נחסם זמן: '+dayLabel(date)+' '+fmt(s)+'–'+fmt(en));save();render();toast('הזמן נחסם')}
 });
 document.addEventListener('change',e=>{
   const el=e.target;if(el.dataset.hr===undefined)return;
   const i=+el.dataset.hr;let h=S.hours[i];
+  if(API){
+    let v=h?h.slice():null;
+    if(el.dataset.f==='open')v=el.checked?[540,1140]:null;
+    else if(v&&el.value)v[el.dataset.f==='from'?0:1]=parseT(el.value);
+    if(v&&v[1]<=v[0]||el.value===''){toast('טווח שעות לא תקין');render();return}
+    ownerDo('hours',{weekday:i,hours:v},'השעות נשמרו').then(()=>{save();render()});return}
   if(el.dataset.f==='open'){S.hours[i]=el.checked?[540,1140]:null}
   else if(h){const v=parseT(el.value);if(el.dataset.f==='from'&&v<h[1])h[0]=v;else if(el.dataset.f==='to'&&v>h[0])h[1]=v;else toast('טווח שעות לא תקין')}
   save();render();
@@ -876,7 +1032,7 @@ function updateClocks(){
   const c=$('#clk');if(c)c.textContent=clockLabel();
   document.querySelectorAll('[data-exp]').forEach(n=>{n.textContent=cd(+n.dataset.exp-vnow())});
 }
-setInterval(()=>{if(tickExpiry()){save();render()}else updateClocks()},1000);
+setInterval(()=>{if(tickExpiry()){save();if(!signingIn())render()}else updateClocks()},1000);
 
 /* ---------- accessibility menu (outside #app, so it survives re-renders) ---------- */
 const A11Y_KEY='tor-hacham-a11y';
@@ -920,5 +1076,6 @@ document.addEventListener('keydown',e=>{
 });
 applyA11y();
 render();
+if(API){loadHours();loadOwner()}
 })();
 </script>

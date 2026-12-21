@@ -4,8 +4,30 @@
     {
       "name": "tor-hacham",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8765", "--directory", "tor-hacham"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--directory",
+        "frontend"
+      ],
       "port": 8765
+    },
+    {
+      "name": "backend",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "backend/server.js"
+      ],
+      "port": 8771
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "frontend/server.js"
+      ],
+      "port": 8770
     }
   ]
 }
