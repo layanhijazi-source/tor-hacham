@@ -1,0 +1,23 @@
+{
+  "name": "tor-hacham-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API of Tor Hacham: saves bookings in Neon and protects the management actions",
+  "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "create-user": "node create-user.js",
+    "test": "node --test test/server.test.js",
+    "test:e2e": "node --test test/e2e.test.js"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "playwright-core": "^1.66.1"
+  }
+}
