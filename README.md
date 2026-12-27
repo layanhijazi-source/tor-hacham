@@ -60,7 +60,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 השרת מיועד להדגמה בלבד: האימייל והטלפון לא מאומתים. אין להכניס אליו נתונים אמיתיים או סיסמה משירות אחר.
 
 ### אירוח ב-Railway
-שני שירותים בכל סביבה. עוד לא נבדק ב-Railway עצמו.
+שני שירותים בכל סביבה. `dev` ו-`production` באוויר מ-27.12.2026, מאחורי קוד גישה. הכתובות, מה נבדק, יצירת חשבון בעלת המכון ואיך מעדכנים: [docs/railway.md](docs/railway.md).
 
 | הגדרה | `frontend` | `backend` |
 |---|---|---|
@@ -79,7 +79,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | `PUBLIC_URL` | | `https://${{frontend.RAILWAY_PUBLIC_DOMAIN}}` |
 | `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_BRANCH_ID` | | של ענף Neon המתאים לסביבה |
 
-בנוסף: להוסיף את הכתובת הציבורית ל-Trusted domains ב-Neon Auth, ולהריץ את `db/schema.sql` בענף Neon של הסביבה אם הוא ריק. לכל סביבה סודות וקוד משלה.
+בנוסף: להוסיף את הכתובת הציבורית ל-Trusted domains ב-Neon Auth, ולהריץ את `db/schema.sql` בענף Neon של הסביבה אם הוא ריק. לכל סביבה סודות וקוד משלה. Railway כבר לא מקבלת נתיב ל-`railway.json`, ולכן את ההגדרות שבו מגדירים ישירות על כל שירות.
 
 ### בדיקות
 בתוך `frontend/`: `npm test` בודק את קוד הגישה ואת העברת הבקשות. בתוך `backend/`, אחרי `npm install`: `npm test` בודק את ה-API, ו-`npm run test:e2e` בודק את האפליקציה כולה בדפדפן (Edge או Chrome). הבדיקות משתמשות בנתוני הדגמה במסד זמני בזיכרון ולא מתחברות ל-Neon.
